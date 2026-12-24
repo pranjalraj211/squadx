@@ -25,6 +25,8 @@ const state = {
   simSpeed: 1,
   simInningNum: 1,
   resultInnTab: 1,
+  lastCoinFlipKey: null,
+  tossRevealTimer: null,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -283,6 +285,8 @@ async function copyText(text, msg) {
 function leaveToHome() {
   stopPolling();
   clearInterval(state.simTimer);
+  clearTimeout(state.tossRevealTimer);
+  state.lastCoinFlipKey = null;
   state.mode = null;
   state.roomCode = null;
   state.myToken = null;
@@ -375,11 +379,13 @@ function startPolling() {
       const prevStatus = state.room?.status;
       const prevTurn = state.room?.turn;
       const prevSquadKey = state.room?.current_squad?.squad_key;
+      const prevTossKey = `${state.room?.toss?.call}|${state.room?.toss?.coin}|${state.room?.toss?.winner}|${state.room?.toss?.choice}`;
+      const nextTossKey = `${room.toss?.call}|${room.toss?.coin}|${room.toss?.winner}|${room.toss?.choice}`;
       state.room = room;
       if (prevTurn !== room.turn || prevSquadKey !== room.current_squad?.squad_key) {
         state.selectedPlayerId = null;
       }
-      if (prevStatus !== room.status || room.status === "drafting") {
+      if (prevStatus !== room.status || room.status === "drafting" || (room.status === "toss" && prevTossKey !== nextTossKey)) {
         syncOnlineView();
       }
     } catch {
@@ -422,6 +428,24 @@ function syncOnlineView() {
 
   if (room.status === "completed" && room.match_result && !state.simMatch) {
     stopPolling();
+    // If bot just auto-resolved the toss, let the coin finish flipping cleanly before starting match!
+    if (room.toss?.coin && state.lastCoinFlipKey !== `${room.code}|${room.toss.coin}|${room.toss.winner}`) {
+      switchView("toss");
+      state.lastCoinFlipKey = `${room.code}|${room.toss.coin}|${room.toss.winner}`;
+      animateCoin(room.toss.coin);
+      const wName = room[`p${room.toss.winner}`]?.name || "OPPONENT";
+      $("#toss-call-btns").classList.add("hidden");
+      $("#toss-choice-btns").classList.add("hidden");
+      clearTimeout(state.tossRevealTimer);
+      state.tossRevealTimer = setTimeout(() => {
+        $("#toss-result-pill").textContent = `${room.match_result.toss_text}`;
+        $("#toss-result-pill").classList.remove("hidden");
+        $("#toss-title").textContent = `${wName} WON THE TOSS!`;
+        $("#toss-sub").textContent = `Elected to ${room.toss.choice.toUpperCase()} first — starting match!`;
+        setTimeout(() => startMatchPlayback(room.match_result), 1100);
+      }, 1450);
+      return;
+    }
     startMatchPlayback(room.match_result);
   }
 }
@@ -912,11 +936,18 @@ async function localAutoFillBoth() {
 
 /* ---------- Interactive 3D Coin Toss (Bat or Bowl) ---------- */
 function resetCoinVisual() {
+  clearTimeout(state.tossRevealTimer);
+  state.lastCoinFlipKey = null;
   const coin = $("#toss-coin");
   coin.classList.remove("flip-heads", "flip-tails");
   void coin.offsetWidth;
   $("#toss-result-pill").classList.add("hidden");
   $("#toss-choice-btns").classList.add("hidden");
+  $("#toss-call-btns").classList.add("hidden");
+  $("#btn-call-heads").disabled = false;
+  $("#btn-call-tails").disabled = false;
+  $("#btn-choose-bat").disabled = false;
+  $("#btn-choose-bowl").disabled = false;
 }
 
 function animateCoin(side) {
@@ -933,7 +964,6 @@ function startLocalToss() {
   $("#toss-title").textContent = `${state.local.p1.name}, CALL THE COIN!`;
   $("#toss-sub").textContent = "Both XIs are locked. Heads or Tails to decide who chooses Bat or Bowl first!";
   $("#toss-call-btns").classList.remove("hidden");
-  $("#toss-choice-btns").classList.add("hidden");
   switchView("toss");
 }
 
@@ -945,20 +975,42 @@ function renderOnlineToss(room) {
 
   if (!t.winner) {
     $("#toss-title").textContent = myTurnToCall ? "CALL THE COIN!" : `${callerName} IS CALLING...`;
-    $("#toss-sub").textContent = "Heads or Tails decides who chooses to Bat or Bowl first!";
+    $("#toss-sub").textContent = myTurnToCall
+      ? "Heads or Tails decides who chooses to Bat or Bowl first!"
+      : `Waiting for ${callerName} to call Heads or Tails...`;
     $("#toss-call-btns").classList.toggle("hidden", !myTurnToCall);
     $("#toss-choice-btns").classList.add("hidden");
+    $("#toss-result-pill").classList.add("hidden");
     return;
   }
 
   const wName = room[`p${t.winner}`]?.name || "WINNER";
-  animateCoin(t.coin);
+  const flipKey = `${room.code}|${t.coin}|${t.winner}`;
+  const revealResult = () => {
+    $("#toss-result-pill").textContent = `IT'S ${t.coin.toUpperCase()}! ${wName} WON THE TOSS`;
+    $("#toss-result-pill").classList.remove("hidden");
+    $("#toss-title").textContent = myTurnToChoose ? "YOU WON THE TOSS!" : `${wName} WON THE TOSS`;
+    $("#toss-sub").textContent = myTurnToChoose
+      ? "Choose whether to Bat First or Bowl First!"
+      : `Waiting for ${wName} to choose Bat or Bowl...`;
+    $("#toss-choice-btns").classList.toggle("hidden", !myTurnToChoose);
+    $("#btn-choose-bat").disabled = false;
+    $("#btn-choose-bowl").disabled = false;
+  };
+
   $("#toss-call-btns").classList.add("hidden");
-  $("#toss-result-pill").textContent = `IT'S ${t.coin.toUpperCase()}! ${wName} WON THE TOSS`;
-  $("#toss-result-pill").classList.remove("hidden");
-  $("#toss-title").textContent = myTurnToChoose ? "YOU WON THE TOSS!" : `${wName} WON THE TOSS`;
-  $("#toss-sub").textContent = myTurnToChoose ? "Choose whether to Bat First or Bowl First!" : `Waiting for ${wName} to choose Bat or Bowl...`;
-  $("#toss-choice-btns").classList.toggle("hidden", !myTurnToChoose);
+  if (state.lastCoinFlipKey !== flipKey) {
+    state.lastCoinFlipKey = flipKey;
+    animateCoin(t.coin);
+    $("#toss-title").textContent = "FLIPPING COIN...";
+    $("#toss-sub").textContent = `${callerName} called ${t.call?.toUpperCase() || ""}...`;
+    $("#toss-choice-btns").classList.add("hidden");
+    $("#toss-result-pill").classList.add("hidden");
+    clearTimeout(state.tossRevealTimer);
+    state.tossRevealTimer = setTimeout(revealResult, 1450);
+  } else {
+    revealResult();
+  }
 }
 
 async function handleTossCall(callVal) {
@@ -972,7 +1024,10 @@ async function handleTossCall(callVal) {
     t.winner = winner;
     $("#toss-call-btns").classList.add("hidden");
     animateCoin(coin);
-    setTimeout(() => {
+    $("#toss-title").textContent = "FLIPPING COIN...";
+    $("#toss-sub").textContent = `Call was ${callVal.toUpperCase()}...`;
+    clearTimeout(state.tossRevealTimer);
+    state.tossRevealTimer = setTimeout(() => {
       const wName = state.local[`p${winner}`].name;
       $("#toss-result-pill").textContent = `IT'S ${coin.toUpperCase()}! ${wName} WON THE TOSS`;
       $("#toss-result-pill").classList.remove("hidden");
@@ -984,11 +1039,13 @@ async function handleTossCall(callVal) {
   }
 
   try {
-    $("#toss-call-btns").classList.add("hidden");
-    const updated = await roomAction("toss-call", { call: callVal });
-    if (updated.toss?.coin) animateCoin(updated.toss.coin);
-    setTimeout(() => syncOnlineView(), updated.status === "completed" ? 1500 : 1450);
+    $("#btn-call-heads").disabled = true;
+    $("#btn-call-tails").disabled = true;
+    await roomAction("toss-call", { call: callVal });
+    syncOnlineView();
   } catch (err) {
+    $("#btn-call-heads").disabled = false;
+    $("#btn-call-tails").disabled = false;
     showToast(err.message);
   }
 }
@@ -1005,9 +1062,13 @@ async function handleTossChoose(choice) {
   }
 
   try {
+    $("#btn-choose-bat").disabled = true;
+    $("#btn-choose-bowl").disabled = true;
     await roomAction("toss-choose", { choice });
     syncOnlineView();
   } catch (err) {
+    $("#btn-choose-bat").disabled = false;
+    $("#btn-choose-bowl").disabled = false;
     showToast(err.message);
   }
 }
