@@ -1,4 +1,4 @@
-# IPLDRAFT · 1v1 XI (2008–2026)
+# SquadX · 1v1 XI (2008–2026)
 
 Zero-dependency **2-player multiplayer IPL draft & head-to-head T20 battle game** powered by real [Cricsheet](https://cricsheet.org/) ball-by-ball data (`1,243` matches, **`809` unique players**, `3,354` player-season rows from `2008-04-18` to `2026-05-31`).
 
