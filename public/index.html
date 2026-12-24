@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>IPLDraft · 1v1 XI Battle (2008–2026)</title>
+  <meta name="description" content="Challenge a friend or random opponent: spin real IPL squads (2008–2026), draft your Playing XI, and battle head-to-head in a 20-over match." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo+Black&family=Work+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Full-bleed illustrated stadium & cricket pitch background -->
+  <div class="stadium-bg" aria-hidden="true">
+    <div class="sky-layer"></div>
+    <div class="city-skyline"></div>
+    <div class="stands-layer">
+      <div class="floodlight left"></div>
+      <div class="floodlight right"></div>
+      <div class="light-beam left"></div>
+      <div class="light-beam right"></div>
+      <div class="crowd-dots"></div>
+    </div>
+    <div class="outfield-layer">
+      <div class="grass-stripes"></div>
+      <div class="boundary-rope"></div>
+      <div class="inner-circle"></div>
+      <div class="pitch-strip">
+        <div class="crease top"></div>
+        <div class="stumps top"><span></span><span></span><span></span></div>
+        <div class="crease bottom"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <button class="wordmark" id="btn-wordmark" aria-label="Home">
+      <span class="wm-main">IPL</span><span class="wm-gold">DRAFT</span><span class="wm-tag">1v1 XI</span>
+    </button>
+    <div class="topbar-actions">
+      <button class="pill-btn top-cta" id="btn-top-play">PLAY 1v1</button>
+      <button class="icon-btn" id="btn-sound" title="Toggle Cricket Sound Effects" aria-label="Toggle sound">
+        <span id="icon-sound" style="font-size:15px">&#128266;</span>
+      </button>
+      <button class="icon-btn" id="btn-theme" title="Switch Day/Night" aria-label="Switch theme">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+      <button class="icon-btn" id="btn-menu" title="Menu" aria-label="Open menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="app">
+    <!-- ==================== HOME VIEW ==================== -->
+    <section id="view-home" class="view active">
+      <div class="hero-wrap">
+        <!-- 1v1 XI Shield Crest -->
+        <div class="crest" aria-label="IPL Draft 1v1 XI">
+          <svg viewBox="0 0 320 220" class="crest-svg">
+            <defs>
+              <linearGradient id="goldGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#FFF0B8"/>
+                <stop offset="45%" stop-color="#E9B949"/>
+                <stop offset="100%" stop-color="#A6761B"/>
+              </linearGradient>
+              <linearGradient id="shieldBg" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="#1E5239"/>
+                <stop offset="100%" stop-color="#07190F"/>
+              </linearGradient>
+              <filter id="crestGlow" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#E9B949" flood-opacity="0.35"/>
+              </filter>
+            </defs>
+            <g filter="url(#crestGlow)">
+              <path d="M160 36 L252 60 L242 150 Q160 206 160 206 Q78 150 68 60 Z"
+                    fill="url(#shieldBg)" stroke="url(#goldGrad)" stroke-width="6"/>
+              <path d="M160 47 L240 68 L231 144 Q160 192 160 192 Q89 144 80 68 Z"
+                    fill="none" stroke="rgba(233,185,73,0.3)" stroke-width="1.5"/>
+              <path d="M126 42 L134 17 L149 31 L160 12 L171 31 L186 17 L194 42 Z"
+                    fill="url(#goldGrad)" stroke="#0A1F14" stroke-width="2" stroke-linejoin="round"/>
+              <text x="160" y="128" text-anchor="middle" fill="url(#goldGrad)"
+                    font-family="Anton, Impact, sans-serif" font-size="76" letter-spacing="2"
+                    stroke="#06140C" stroke-width="3" paint-order="stroke">1v1 XI</text>
+              <text x="160" y="152" text-anchor="middle" fill="#EFE9D6"
+                    font-family="Archivo Black, sans-serif" font-size="11" letter-spacing="3.5" opacity="0.92">IPL 2008 &ndash; 2026</text>
+              <rect x="82" y="160" width="120" height="14" rx="4" fill="url(#goldGrad)" stroke="#0A1F14" stroke-width="2"/>
+              <rect x="202" y="163" width="38" height="8" rx="3" fill="#0B1F14" stroke="url(#goldGrad)" stroke-width="1.5"/>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Central Multiplayer Card -->
+        <div class="hero-card">
+          <div class="micro-tag">SPIN &middot; DRAFT XI &middot; BATTLE</div>
+          <p class="hero-lead-gold">
+            TWO PLAYERS. ONE SHARED IPL POOL (2008&ndash;2026).
+          </p>
+          <p class="hero-lead-white">
+            TAKE TURNS DRAFTING YOUR PLAYING XI FROM REAL IPL SQUADS, THEN CLASH HEAD-TO-HEAD IN A 20-OVER BATTLE.
+          </p>
+
+          <label class="field-label" for="input-player-name">YOUR TEAM / PLAYER NAME</label>
+          <input type="text" id="input-player-name" class="name-input" maxlength="18" placeholder="Enter your name..." />
+
+          <button class="btn-gold-primary" id="btn-find-random" disabled>GETTING THINGS READY...</button>
+
+          <div class="mode-grid">
+            <button class="btn-outline" id="btn-create-room">CREATE ROOM</button>
+            <button class="btn-emerald" id="btn-local-2p">PASS &amp; PLAY</button>
+          </div>
+
+          <div class="join-row">
+            <input type="text" id="input-join-code" class="code-input" maxlength="5" placeholder="ROOM CODE" />
+            <button class="btn-join" id="btn-join-room">JOIN</button>
+          </div>
+
+          <button class="bot-link" id="btn-play-bot">Or practice solo vs AI Bot &rarr;</button>
+        </div>
+
+        <div class="hero-mini-pills">
+          <button class="mini-pill" id="btn-open-honours">&#9733; HONOURS BOARD</button>
+          <button class="mini-pill" id="btn-open-explorer">&#9873; ALL 809 PLAYERS</button>
+          <button class="mini-pill" id="btn-open-howto">HOW TO PLAY</button>
+        </div>
+      </div>
+
+      <!-- Below-the-fold Editorial Section -->
+      <div class="editorial">
+        <div class="odometer-wrap">
+          <div class="odometer" id="odometer-count">000,809</div>
+          <div class="odometer-label">REAL IPL PLAYERS &middot; 2008 TO 2026 &middot; <span id="meta-matches">1,243</span> MATCHES</div>
+        </div>
+
+        <div class="steps-section" id="sec-howto">
+          <h2 class="sec-kicker">HOW 1v1 DRAFT WORKS</h2>
+          <div class="steps-grid">
+            <div class="step-card">
+              <div class="step-num">01</div>
+              <h3>MATCH UP</h3>
+              <p>Queue for a random opponent, create a private room code to send a friend, or draft side-by-side in Pass &amp; Play mode.</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num">02</div>
+              <h3>ALTERNATING DRAFT</h3>
+              <p>Take turns spinning real IPL squads (2008&ndash;2026). Draft 1 player per turn into slots 1&ndash;11. Once picked, no one else can take them!</p>
+            </div>
+            <div class="step-card">
+              <div class="step-num">03</div>
+              <h3>20-OVER BATTLE</h3>
+              <p>When both XIs hit 11/11, a toss decides who bats first. Your top order faces their 5 best bowlers across 2 full innings.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="ratings-section" id="sec-ratings">
+          <h2 class="sec-kicker">THE 3 RATINGS</h2>
+          <div class="ratings-legend">
+            <div class="r-box">
+              <span class="r-tag bat">BAT</span>
+              <h4>Batting</h4>
+              <p>Career average, era-adjusted strike rate, milestone consistency, and run volume.</p>
+            </div>
+            <div class="r-box">
+              <span class="r-tag pwr">PWR</span>
+              <h4>Power</h4>
+              <p>Six rate, boundary %, death-overs strike rate, and boundary volume.</p>
+            </div>
+            <div class="r-box">
+              <span class="r-tag bwl">BWL</span>
+              <h4>Bowling</h4>
+              <p>Era-adjusted economy, bowling average, strike rate, dot-ball %, and wickets.</p>
+            </div>
+          </div>
+          <div class="color-code">
+            <span class="cc-item"><i class="cc-dot t-elite"></i> 90+ Legendary</span>
+            <span class="cc-item"><i class="cc-dot t-strong"></i> 85&ndash;89 Elite</span>
+            <span class="cc-item"><i class="cc-dot t-solid"></i> 80&ndash;84 Solid</span>
+            <span class="cc-item"><i class="cc-dot t-low"></i> &lt;80 Role Player</span>
+          </div>
+        </div>
+
+        <footer class="footer">
+          <div class="footer-brand">IPL<span>DRAFT</span> &middot; 1v1 XI EDITION</div>
+          <p class="footer-note">Powered by Cricsheet IPL ball-by-ball data (2008&ndash;2026).</p>
+        </footer>
+      </div>
+    </section>
+
+    <!-- ==================== LOBBY / WAITING VIEW ==================== -->
+    <section id="view-lobby" class="view">
+      <div class="lobby-wrap">
+        <div class="lobby-card">
+          <div class="micro-tag" id="lobby-kicker">WAITING FOR OPPONENT</div>
+          <div class="lobby-code" id="lobby-code">-----</div>
+          <p class="lobby-hint" id="lobby-hint">Share this room code or link with a friend to start your 1v1 IPL Draft!</p>
+
+          <div class="lobby-btns">
+            <button class="btn-outline" id="btn-copy-code">COPY CODE</button>
+            <button class="btn-outline" id="btn-copy-link">COPY INVITE LINK</button>
+          </div>
+
+          <div class="lobby-pulse">
+            <span class="pulse-dot"></span>
+            <span id="lobby-status">Listening for Player 2 to join...</span>
+          </div>
+
+          <button class="btn-gold-primary" id="btn-lobby-bot">PLAY VS AI BOT INSTEAD</button>
+          <button class="mini-pill lobby-cancel" id="btn-lobby-leave">CANCEL &amp; HOME</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 1v1 DRAFT VIEW ==================== -->
+    <section id="view-draft" class="view">
+      <div class="draft-wrap-mp">
+        <!-- Top Versus Header -->
+        <div class="versus-bar">
+          <div class="vs-side left" id="vs-p1">
+            <span class="vs-name" id="vs-p1-name">PLAYER 1</span>
+            <span class="vs-count" id="vs-p1-count">0/11</span>
+          </div>
+          <div class="vs-center">
+            <div class="vs-badge" id="vs-room-badge">LOCAL 2P</div>
+            <div class="turn-pill" id="turn-pill">PLAYER 1'S TURN</div>
+          </div>
+          <div class="vs-side right" id="vs-p2">
+            <span class="vs-name" id="vs-p2-name">PLAYER 2</span>
+            <span class="vs-count" id="vs-p2-count">0/11</span>
+          </div>
+          <div class="vs-power-bar" title="Live Team OVR Balance">
+            <div class="vs-pb-fill p1" id="vs-pb-p1" style="width: 50%"></div>
+          </div>
+        </div>
+
+        <div class="last-pick-banner hidden" id="last-pick-banner"></div>
+
+        <!-- Mobile XI Switcher + Field Toggle -->
+        <div class="draft-view-bar">
+          <div class="xi-mobile-tabs">
+            <button class="tab-btn active" id="tab-xi-1" data-xi="1">PLAYER 1 XI</button>
+            <button class="tab-btn" id="tab-xi-2" data-xi="2">PLAYER 2 XI</button>
+          </div>
+          <div class="view-mode-switch" role="group" aria-label="Draft display mode">
+            <button class="vm-btn active" id="btn-vm-list" data-vm="list">&#9776; LIST</button>
+            <button class="vm-btn" id="btn-vm-field" data-vm="field">&#127951; FIELD XI</button>
+          </div>
+        </div>
+
+        <!-- Top-down Cricket Field XI Preview -->
+        <div class="field-preview hidden" id="field-preview">
+          <div class="field-head">
+            <strong id="field-title">PLAYER 1 FIELDING XI</strong>
+            <div class="field-side-tabs">
+              <button class="tab-btn active" id="ftab-1" data-fside="1">P1</button>
+              <button class="tab-btn" id="ftab-2" data-fside="2">P2</button>
+            </div>
+          </div>
+          <div class="cricket-oval" id="cricket-oval">
+            <div class="oval-circle"></div>
+            <div class="oval-pitch"></div>
+            <div class="oval-players" id="oval-players"></div>
+          </div>
+        </div>
+
+        <!-- Dual Playing XI Boards -->
+        <div class="dual-boards">
+          <div class="xi-panel active" id="xi-panel-1">
+            <div class="xi-head">
+              <strong id="xi-title-1">PLAYER 1</strong>
+              <div class="xi-reqs">
+                <span class="mini-req wk" id="wk-1">WK</span>
+                <span class="mini-req cap" id="cap-1">C</span>
+              </div>
+            </div>
+            <div class="slots-board" id="slots-board-1"></div>
+          </div>
+
+          <div class="xi-panel" id="xi-panel-2">
+            <div class="xi-head">
+              <strong id="xi-title-2">PLAYER 2</strong>
+              <div class="xi-reqs">
+                <span class="mini-req wk" id="wk-2">WK</span>
+                <span class="mini-req cap" id="cap-2">C</span>
+              </div>
+            </div>
+            <div class="slots-board" id="slots-board-2"></div>
+          </div>
+        </div>
+
+        <!-- Active Spun Squad Panel -->
+        <div class="squad-panel hidden" id="squad-panel">
+          <div class="squad-banner">
+            <div class="sq-left">
+              <span class="sq-color-bar" id="sq-color-bar"></span>
+              <div>
+                <div class="sq-team" id="sq-team">MUMBAI INDIANS</div>
+                <div class="sq-sub" id="sq-sub">Pick 1 player &amp; choose their batting slot</div>
+              </div>
+            </div>
+            <div class="sq-right">
+              <span class="sq-year" id="sq-year">2020</span>
+              <button class="reroll-btn" id="btn-reroll">RE-ROLL (<span id="reroll-left">1</span>)</button>
+            </div>
+          </div>
+          <div class="squad-grid" id="squad-grid"></div>
+        </div>
+
+        <!-- Draft Action Controls -->
+        <div class="draft-cta-bar">
+          <button class="btn-gold-primary" id="btn-spin">SPIN SQUAD</button>
+          <div class="draft-util-row">
+            <button class="mini-pill hidden" id="btn-local-autofill">AUTO-FILL BOTH</button>
+            <button class="mini-pill" id="btn-draft-leave">LEAVE MATCH</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== COIN TOSS VIEW ==================== -->
+    <section id="view-toss" class="view">
+      <div class="toss-wrap">
+        <div class="toss-card">
+          <div class="micro-tag">THE COIN TOSS &middot; BAT OR BOWL</div>
+          <h2 class="toss-title" id="toss-title">CALL THE COIN!</h2>
+          <p class="toss-sub" id="toss-sub">Both Playing XIs are locked in. Flip the coin to decide who bats first!</p>
+
+          <div class="coin-stage">
+            <div class="coin-3d" id="toss-coin">
+              <div class="coin-face heads">
+                <span class="coin-icon">&#9813;</span>
+                <strong>HEADS</strong>
+              </div>
+              <div class="coin-face tails">
+                <span class="coin-icon">&#128308;</span>
+                <strong>TAILS</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="toss-actions" id="toss-call-btns">
+            <button class="btn-gold-primary toss-btn" id="btn-call-heads">HEADS</button>
+            <button class="btn-outline toss-btn" id="btn-call-tails">TAILS</button>
+          </div>
+
+          <div class="toss-actions hidden" id="toss-choice-btns">
+            <button class="btn-gold-primary toss-btn" id="btn-choose-bat">&#127951; BAT FIRST</button>
+            <button class="btn-emerald toss-btn" id="btn-choose-bowl">&#128308; BOWL FIRST</button>
+          </div>
+
+          <div class="toss-result-pill hidden" id="toss-result-pill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== LIVE 1v1 MATCH SIMULATION ==================== -->
+    <section id="view-sim" class="view">
+      <div class="sim-wrap">
+        <div class="sim-inning-pill" id="sim-inning-pill">1ST INNINGS &middot; LIVE</div>
+        <div class="impact-banner hidden" id="impact-banner">SIX!</div>
+        <div class="sim-scoreboard">
+          <div class="sim-top-row">
+            <span class="sim-target" id="sim-team-label">TEAM 1 BATTING</span>
+            <span class="sim-ball-dot" id="sim-ball-dot">&bull;</span>
+            <span class="sim-req" id="sim-target-label">SETTING TOTAL</span>
+          </div>
+          <div class="sim-score-main">
+            <span id="sim-score" class="anton">0/0</span>
+          </div>
+          <div class="sim-meta-row">
+            <span id="sim-overs">0.0 OV</span>
+            <span>&middot;</span>
+            <span id="sim-rr">RR 0.00</span>
+            <span>&middot;</span>
+            <span id="sim-bowler">&mdash;</span>
+          </div>
+          <div class="sim-commentary" id="sim-commentary">Umpire signals play! First ball coming up...</div>
+          <div class="sim-progress-track">
+            <div class="sim-progress-fill" id="sim-progress-fill" style="width: 0%"></div>
+          </div>
+          <div class="over-balls-strip" id="over-balls-strip"></div>
+          <div class="manhattan-wrap">
+            <div class="mh-label"><span>RUNS PER OVER</span><span class="mh-legend"><i class="w-dot"></i> Wicket</span></div>
+            <svg id="sim-manhattan" viewBox="0 0 400 92" class="manhattan-svg" preserveAspectRatio="none"></svg>
+          </div>
+        </div>
+
+        <div class="sim-controls">
+          <button class="mini-pill" id="btn-sim-speed">SPEED: 1&times;</button>
+          <button class="mini-pill gold" id="btn-sim-skip">SKIP TO RESULT</button>
+        </div>
+
+        <div class="sim-feed" id="sim-feed"></div>
+      </div>
+    </section>
+
+    <!-- ==================== FINAL 1v1 RESULT VIEW ==================== -->
+    <section id="view-result" class="view">
+      <div class="result-wrap">
+        <div class="final-board">
+          <div class="board-flags">
+            <span id="res-flag-left">IPLDRAFT</span>
+            <span class="bf-title">1v1 FINAL RESULT</span>
+            <span>20 OV</span>
+          </div>
+
+          <div class="res-hero-banner">
+            <div class="res-toss" id="res-toss">Toss summary</div>
+            <div class="verdict-word" id="res-winner">PLAYER 1 WINS</div>
+            <div class="res-dual-scores">
+              <div class="rds-box" id="rds-1">
+                <span class="rds-name" id="rds-1-name">P1</span>
+                <strong class="anton" id="rds-1-score">180/6</strong>
+                <small id="rds-1-ov">20.0 ov</small>
+              </div>
+              <div class="rds-vs">VS</div>
+              <div class="rds-box" id="rds-2">
+                <span class="rds-name" id="rds-2-name">P2</span>
+                <strong class="anton" id="rds-2-score">181/5</strong>
+                <small id="rds-2-ov">19.2 ov</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="board-ticker" id="res-ticker">WON BY 5 WICKETS</div>
+
+          <!-- Player of the Match & Rating Comparison -->
+          <div class="res-insights">
+            <div class="potm-box" id="res-potm"></div>
+            <div class="comp-box" id="res-comp"></div>
+          </div>
+
+          <!-- Scorecard Tabs -->
+          <div class="res-sc-tabs">
+            <button class="tab-btn active" id="tab-inn-1" data-inn="1">1ST INNINGS</button>
+            <button class="tab-btn" id="tab-inn-2" data-inn="2">2ND INNINGS</button>
+          </div>
+          <div class="res-manhattan-box">
+            <div class="mh-label"><span id="res-mh-title">INNINGS RUNS PER OVER</span><span class="mh-legend"><i class="w-dot"></i> Wicket</span></div>
+            <svg id="res-manhattan" viewBox="0 0 400 88" class="manhattan-svg" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="res-sc-body">
+            <div class="sc-col">
+              <div class="sc-subhead" id="sc-bat-head">BATTING</div>
+              <div class="sc-header">
+                <span>#</span><span>BATTER</span><span>YR</span><span class="r">R</span><span class="r">B</span>
+              </div>
+              <div id="res-bat-card"></div>
+              <div class="sc-fow" id="res-fow"></div>
+            </div>
+            <div class="sc-col">
+              <div class="sc-subhead" id="sc-bwl-head">BOWLING (TOP 5)</div>
+              <div class="sc-header bwl">
+                <span>BOWLER</span><span class="r">O</span><span class="r">R</span><span class="r">W</span><span class="r">EC</span>
+              </div>
+              <div id="res-bwl-card"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="result-actions">
+          <button class="pitch-btn share" id="btn-res-share">SHARE</button>
+          <button class="pitch-btn again" id="btn-res-rematch">REMATCH</button>
+          <button class="pitch-btn home" id="btn-res-home">HOME</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Slide-over Drawer -->
+  <div class="drawer-backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="drawer hidden" id="drawer">
+    <div class="drawer-head">
+      <span class="wm-main">IPL</span><span class="wm-gold">DRAFT</span>
+      <button class="icon-btn" id="btn-drawer-close" aria-label="Close menu">&times;</button>
+    </div>
+    <nav class="drawer-nav">
+      <button data-nav="home">Home</button>
+      <button data-nav="honours">Honours Board</button>
+      <button data-nav="explorer">All 809 Players</button>
+      <button data-nav="howto">How to Play</button>
+      <button data-nav="ratings">Ratings Guide</button>
+    </nav>
+    <div class="drawer-foot">
+      <p>Every IPL player from 2008 to 2026 &middot; Cricsheet data.</p>
+    </div>
+  </aside>
+
+  <!-- Modal -->
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="modal-title">Modal</h3>
+        <button class="icon-btn" id="btn-modal-close" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
