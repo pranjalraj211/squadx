@@ -782,6 +782,7 @@ def run_h2h_match(
     seed: int | None = None,
     bat_first: int | None = None,
     toss_text: str | None = None,
+    toss_winner: int | None = None,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
     p1_bowlers = select_bowling_attack(p1_xi)
@@ -820,9 +821,9 @@ def run_h2h_match(
 
     # Use explicit interactive toss result when provided, otherwise random toss
     if bat_first in (1, 2):
-        toss_winner = bat_first
+        toss_winner = toss_winner if toss_winner in (1, 2) else bat_first
     else:
-        toss_winner = rng.choice([1, 2])
+        toss_winner = toss_winner if toss_winner in (1, 2) else rng.choice([1, 2])
         bat_first = toss_winner
     if not toss_text:
         toss_text = f"{p1_name if toss_winner == 1 else p2_name} won the toss and elected to bat first"
@@ -1019,7 +1020,7 @@ def maybe_finish_match(room: dict[str, Any]) -> None:
         room["current_squad"] = None
         room["status"] = "toss"
         room["toss"] = {
-            "caller": 1,
+            "caller": random.choice([1, 2]) if not room["players"][2]["is_bot"] else 1,
             "call": None,
             "coin": None,
             "winner": None,
@@ -1506,6 +1507,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                     p2["name"], p2["slots"], p2["captain_id"],
                                     max_overs=20,
                                     bat_first=bat_first,
+                                    toss_winner=winner,
                                     toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
                                 )
                             self._send_json(serialize_room(room))
@@ -1538,6 +1540,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 p2["name"], p2["slots"], p2["captain_id"],
                                 max_overs=20,
                                 bat_first=bat_first,
+                                toss_winner=pnum,
                                 toss_text=f"{w_name} won the toss ({t['coin'].upper()}) and elected to {choice} first",
                             )
                             room["updated_at"] = time.time()
