@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: ipldraft-1v1-xi
+    runtime: python
+    plan: free
+    buildCommand: ""
+    startCommand: python3 server.py
+    healthCheckPath: /api/health
+    autoDeploy: true
