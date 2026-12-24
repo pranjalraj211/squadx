@@ -1,5 +1,5 @@
 /* ============================================================
-   IPLDRAFT · 1v1 XI — Multiplayer Draft & H2H Match Client
+   SQUADX · 1v1 XI — Multiplayer Draft & H2H Match Client
    ============================================================ */
 
 const NAME_KEY = "ipldraft_player_name_v1";
@@ -406,7 +406,7 @@ function syncOnlineView() {
     $("#lobby-hint").textContent =
       room.mode === "random"
         ? "Open another browser tab to test 1v1 instantly, or invite a friend with this code!"
-        : "Share this room code or link with your friend to start your 1v1 IPL Draft!";
+        : "Share this room code or link with your friend to start your SquadX 1v1 Battle!";
     switchView("lobby");
     return;
   }
@@ -1345,7 +1345,7 @@ function shareResult() {
   const m = state.simMatch;
   if (!m) return;
   const text = [
-    `IPLDRAFT · 1v1 XI`,
+    `SQUADX · 1v1 XI`,
     `${m.p1_name} vs ${m.p2_name}`,
     `1st Inn: ${m.innings1.batting_team} ${m.innings1.score}/${m.innings1.wickets} (${m.innings1.overs})`,
     `2nd Inn: ${m.innings2.batting_team} ${m.innings2.score}/${m.innings2.wickets} (${m.innings2.overs})`,
