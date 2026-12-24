@@ -1,0 +1,1706 @@
+#!/usr/bin/env python3
+"""
+Zero-dependency full-stack multiplayer server for IPLDRAFT · 1v1 XI (2008-2026).
+
+Serves:
+  - Static frontend UI from ./public (/, /styles.css, /app.js, ...)
+  - Player & rating APIs under /api/* (809 players, BAT/PWR/BWL from Cricsheet 2008-2026)
+  - Real-time turn-based 2-player multiplayer rooms, matchmaking queue, AI bot opponent,
+    and head-to-head 20-over T20 match simulation engine!
+
+Usage:
+    python3 server.py                 # http://127.0.0.1:8000
+    python3 server.py --port 8080     # custom port
+    python3 server.py --host 0.0.0.0  # bind all interfaces
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import mimetypes
+import os
+import random
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+ROOT = Path(__file__).resolve().parent
+DB_PATH = ROOT / "data" / "ipl_players.db"
+PUBLIC_DIR = ROOT / "public"
+
+ALLOWED_SORTS = {
+    "overall": "overall",
+    "batting": "batting",
+    "power": "power",
+    "bowling": "bowling",
+    "runs": "runs",
+    "wickets": "wickets",
+    "strike_rate": "strike_rate",
+    "economy": "economy",
+    "average": "bat_avg",
+    "sixes": "sixes",
+    "matches": "matches",
+    "name": "name",
+    "last_season": "last_season",
+}
+
+IPL_CHAMPIONS: dict[int, str] = {
+    2008: "Rajasthan Royals",
+    2009: "Deccan Chargers",
+    2010: "Chennai Super Kings",
+    2011: "Chennai Super Kings",
+    2012: "Kolkata Knight Riders",
+    2013: "Mumbai Indians",
+    2014: "Kolkata Knight Riders",
+    2015: "Mumbai Indians",
+    2016: "Sunrisers Hyderabad",
+    2017: "Mumbai Indians",
+    2018: "Chennai Super Kings",
+    2019: "Mumbai Indians",
+    2020: "Mumbai Indians",
+    2021: "Chennai Super Kings",
+    2022: "Gujarat Titans",
+    2023: "Chennai Super Kings",
+    2024: "Kolkata Knight Riders",
+    2025: "Royal Challengers Bengaluru",
+    2026: "Royal Challengers Bengaluru",
+}
+
+TEAM_META: dict[str, dict[str, str]] = {
+    "Chennai Super Kings": {"code": "CSK", "color": "#F9CD05", "accent": "#0081E9"},
+    "Mumbai Indians": {"code": "MI", "color": "#004BA0", "accent": "#D1AB3E"},
+    "Royal Challengers Bengaluru": {"code": "RCB", "color": "#EC1C24", "accent": "#2B2A29"},
+    "Kolkata Knight Riders": {"code": "KKR", "color": "#5B328A", "accent": "#F2C94C"},
+    "Sunrisers Hyderabad": {"code": "SRH", "color": "#F26522", "accent": "#111111"},
+    "Rajasthan Royals": {"code": "RR", "color": "#EA1A85", "accent": "#254AA5"},
+    "Delhi Capitals": {"code": "DC", "color": "#17479E", "accent": "#E31E24"},
+    "Punjab Kings": {"code": "PBKS", "color": "#ED1B24", "accent": "#D7C998"},
+    "Gujarat Titans": {"code": "GT", "color": "#26436E", "accent": "#C9A24D"},
+    "Lucknow Super Giants": {"code": "LSG", "color": "#00AEEF", "accent": "#F7941D"},
+    "Deccan Chargers": {"code": "DCH", "color": "#4F6D8A", "accent": "#C0C7CF"},
+    "Gujarat Lions": {"code": "GL", "color": "#E66B2B", "accent": "#1A3D6E"},
+    "Rising Pune Supergiant": {"code": "RPS", "color": "#7B2D7A", "accent": "#E41E5E"},
+    "Pune Warriors": {"code": "PWI", "color": "#2897B8", "accent": "#1C2E3F"},
+    "Kochi Tuskers Kerala": {"code": "KTK", "color": "#F15A24", "accent": "#6E2C91"},
+}
+
+BOT_NAMES = ["GURU XI", "CAPTAIN BOT", "IPL LEGEND AI", "SUPER XI BOT", "YORKER AI"]
+ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+ROOMS_LOCK = threading.Lock()
+ROOMS: dict[str, dict[str, Any]] = {}
+MATCH_QUEUE: list[str] = []
+
+
+def get_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def get_team_info(team_name: str) -> dict[str, str]:
+    info = TEAM_META.get(team_name)
+    if info:
+        return {"name": team_name, **info}
+    code = "".join(w[0] for w in team_name.split()[:3]).upper() or "IPL"
+    return {"name": team_name, "code": code, "color": "#E9B949", "accent": "#0E2A19"}
+
+
+def infer_positions(d: dict[str, Any]) -> list[int]:
+    role = d["role"]
+    pp_b = d["pp_balls"]
+    mid_b = d["mid_balls"]
+    death_b = d["death_balls"]
+    total_b = max(1, d["balls_faced"])
+    bat = d["batting"]
+    pwr = d["power"]
+    bwl = d["bowling"]
+
+    pp_share = pp_b / total_b
+    death_share = death_b / total_b
+
+    if role == "Bowler" and max(bat, pwr) < 58:
+        return [8, 9, 10, 11]
+    if role == "Bowler":
+        return [7, 8, 9, 10, 11]
+    if role == "All-Rounder":
+        if pp_share > 0.35:
+            return [1, 2, 3, 4, 5, 6]
+        if death_share > 0.35:
+            return [5, 6, 7, 8]
+        return [4, 5, 6, 7, 8]
+    if role == "Power Hitter":
+        if pp_share > 0.38:
+            return [1, 2, 3, 4]
+        if death_share > 0.32:
+            return [4, 5, 6, 7]
+        return [2, 3, 4, 5, 6]
+    if pp_share > 0.42:
+        return [1, 2, 3]
+    if pp_share > 0.22 and mid_b >= death_b:
+        return [1, 2, 3, 4, 5]
+    if death_share > 0.36:
+        return [4, 5, 6, 7]
+    if bwl >= 55 and max(bat, pwr) < 62:
+        return [6, 7, 8, 9]
+    return [3, 4, 5, 6]
+
+
+def role_badge(role: str) -> str:
+    return {
+        "Batter": "BAT",
+        "Power Hitter": "PWR",
+        "All-Rounder": "AR",
+        "Bowler": "BWL",
+    }.get(role, "BAT")
+
+
+def row_to_player(row: sqlite3.Row, compact: bool = False) -> dict[str, Any]:
+    d = dict(row)
+    positions = infer_positions(d)
+    t_info = get_team_info(d["last_team"])
+    base = {
+        "id": d["id"],
+        "name": d["name"],
+        "unique_name": d["unique_name"],
+        "cricinfo_id": d["cricinfo_id"],
+        "cricbuzz_id": d["cricbuzz_id"],
+        "role": d["role"],
+        "role_badge": role_badge(d["role"]),
+        "positions": positions,
+        "positions_label": f"{positions[0]}-{positions[-1]}" if len(positions) > 1 else str(positions[0]),
+        "is_wicketkeeper": bool(d["is_wicketkeeper"]),
+        "ratings": {
+            "batting": d["batting"],
+            "power": d["power"],
+            "bowling": d["bowling"],
+            "overall": d["overall"],
+        },
+        "matches": d["matches"],
+        "player_of_match": d["player_of_match"],
+        "first_season": d["first_season"],
+        "last_season": d["last_season"],
+        "seasons_count": d["seasons_count"],
+        "is_active": bool(d["is_active"]),
+        "last_team": d["last_team"],
+        "team_code": t_info["code"],
+        "team_color": t_info["color"],
+        "teams": json.loads(d["teams_json"]),
+        "key_stats": {
+            "runs": d["runs"],
+            "bat_avg": d["bat_avg"],
+            "strike_rate": d["strike_rate"],
+            "sixes": d["sixes"],
+            "fours": d["fours"],
+            "wickets": d["wickets"],
+            "economy": d["economy"],
+            "overs": d["overs"],
+        },
+    }
+    if compact:
+        return base
+
+    base["seasons"] = json.loads(d["seasons_json"])
+    base["batting_stats"] = {
+        "innings": d["bat_innings"],
+        "runs": d["runs"],
+        "balls_faced": d["balls_faced"],
+        "outs": d["outs"],
+        "average": d["bat_avg"],
+        "strike_rate": d["strike_rate"],
+        "fours": d["fours"],
+        "sixes": d["sixes"],
+        "boundary_pct": d["boundary_pct"],
+        "six_pct": d["six_pct"],
+        "dot_pct": d["bat_dot_pct"],
+        "highest_score": d["highest_score"],
+        "highest_score_str": d["highest_score_str"],
+        "thirties": d["thirties"],
+        "fifties": d["fifties"],
+        "hundreds": d["hundreds"],
+        "pp_runs": d["pp_runs"],
+        "pp_balls": d["pp_balls"],
+        "pp_sr": d["pp_sr"],
+        "mid_runs": d["mid_runs"],
+        "mid_balls": d["mid_balls"],
+        "mid_sr": d["mid_sr"],
+        "death_runs": d["death_runs"],
+        "death_balls": d["death_balls"],
+        "death_sr": d["death_sr"],
+        "death_sixes": d["death_sixes"],
+    }
+    base["bowling_stats"] = {
+        "innings": d["bowl_innings"],
+        "legal_balls": d["bowl_legal_balls"],
+        "overs": d["overs"],
+        "runs_conceded": d["bowl_runs"],
+        "wickets": d["wickets"],
+        "economy": d["economy"],
+        "average": d["bowl_avg"],
+        "strike_rate": d["bowl_sr"],
+        "dot_pct": d["bowl_dot_pct"],
+        "wides": d["wides"],
+        "noballs": d["noballs"],
+        "four_wickets": d["four_wickets"],
+        "five_wickets": d["five_wickets"],
+        "best_bowling": d["best_bowling"],
+        "pp_econ": d["bowl_pp_econ"],
+        "pp_wickets": d["bowl_pp_wickets"],
+        "death_econ": d["bowl_death_econ"],
+        "death_wickets": d["bowl_death_wickets"],
+    }
+    return base
+
+
+def build_filter_clause(params: dict[str, list[str]]) -> tuple[str, list[Any]]:
+    clauses: list[str] = []
+    args: list[Any] = []
+
+    def first(k: str) -> str | None:
+        vals = params.get(k)
+        return vals[0].strip() if vals and vals[0].strip() != "" else None
+
+    search = first("search") or first("q")
+    if search:
+        like = f"%{search}%"
+        clauses.append("(name LIKE ? OR unique_name LIKE ? OR last_team LIKE ?)")
+        args.extend([like, like, like])
+
+    role = first("role")
+    if role:
+        roles = [r.strip() for r in role.split(",") if r.strip()]
+        if roles:
+            placeholders = ",".join("?" for _ in roles)
+            clauses.append(f"LOWER(role) IN ({placeholders})")
+            args.extend([r.lower() for r in roles])
+
+    team = first("team")
+    if team:
+        clauses.append("(LOWER(last_team) = LOWER(?) OR LOWER(teams_json) LIKE LOWER(?))")
+        args.extend([team, f'%"{team}"%'])
+
+    season = first("season")
+    if season:
+        clauses.append("EXISTS (SELECT 1 FROM player_seasons ps WHERE ps.player_id = players.id AND ps.season = ?)")
+        args.append(int(season))
+
+    min_season = first("min_season")
+    if min_season:
+        clauses.append("last_season >= ?")
+        args.append(int(min_season))
+
+    max_season = first("max_season")
+    if max_season:
+        clauses.append("first_season <= ?")
+        args.append(int(max_season))
+
+    active_only = first("active_only")
+    if active_only and active_only.lower() in ("1", "true", "yes"):
+        clauses.append("is_active = 1")
+
+    wk = first("is_wicketkeeper")
+    if wk and wk.lower() in ("1", "true", "yes"):
+        clauses.append("is_wicketkeeper = 1")
+
+    for col in ("batting", "power", "bowling", "overall", "matches"):
+        val = first(f"min_{col}")
+        if val is not None:
+            clauses.append(f"{col} >= ?")
+            args.append(int(val))
+
+    exclude = first("exclude")
+    if exclude:
+        ex_ids = [x.strip() for x in exclude.split(",") if x.strip()]
+        if ex_ids:
+            placeholders = ",".join("?" for _ in ex_ids)
+            clauses.append(f"id NOT IN ({placeholders})")
+            args.extend(ex_ids)
+
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    return where_sql, args
+
+
+def spin_squad(
+    conn: sqlite3.Connection,
+    exclude_ids: set[str],
+    exclude_squads: set[str],
+    min_season: int | None = None,
+    max_season: int | None = None,
+    need_wk: bool = False,
+    seed: int | None = None,
+) -> dict[str, Any]:
+    rng = random.Random(seed) if seed is not None else random.SystemRandom()
+
+    query = """
+        SELECT ps.season, ps.teams, COUNT(*) as squad_size
+        FROM player_seasons ps
+        GROUP BY ps.season, ps.teams
+        HAVING squad_size >= 11 AND INSTR(ps.teams, ',') = 0
+    """
+    candidates = []
+    for r in conn.execute(query).fetchall():
+        s = int(r["season"])
+        t = r["teams"]
+        if min_season and s < min_season:
+            continue
+        if max_season and s > max_season:
+            continue
+        if f"{t}|{s}" in exclude_squads:
+            continue
+        candidates.append((t, s))
+
+    if not candidates:
+        candidates = [(r["teams"], int(r["season"])) for r in conn.execute(query).fetchall()]
+
+    if need_wk:
+        ph = ",".join("?" for _ in exclude_ids) or "''"
+        wk_squads = {
+            (r["teams"], int(r["season"]))
+            for r in conn.execute(
+                f"""
+                SELECT DISTINCT ps.teams, ps.season
+                FROM player_seasons ps
+                JOIN players p ON p.id = ps.player_id
+                WHERE p.is_wicketkeeper = 1
+                  AND INSTR(ps.teams, ',') = 0
+                  AND p.id NOT IN ({ph})
+                """,
+                list(exclude_ids),
+            ).fetchall()
+        }
+        wk_filtered = [c for c in candidates if c in wk_squads]
+        if wk_filtered:
+            candidates = wk_filtered
+
+    weights = [1.5 if IPL_CHAMPIONS.get(s) == t else 1.0 for t, s in candidates]
+    team_name, season = rng.choices(candidates, weights=weights, k=1)[0]
+
+    rows = conn.execute(
+        """
+        SELECT p.*, ps.runs as season_runs, ps.wickets as season_wickets,
+               ps.strike_rate as season_sr, ps.matches as season_matches
+        FROM player_seasons ps
+        JOIN players p ON p.id = ps.player_id
+        WHERE ps.season = ? AND (ps.teams = ? OR ps.teams LIKE ?)
+        ORDER BY p.overall DESC, ps.matches DESC, p.name ASC
+        """,
+        (season, team_name, f"%{team_name}%"),
+    ).fetchall()
+
+    available = []
+    seen = set()
+    t_info = get_team_info(team_name)
+    for r in rows:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        p = row_to_player(r, compact=True)
+        p["squad_team"] = team_name
+        p["squad_team_code"] = t_info["code"]
+        p["squad_team_color"] = t_info["color"]
+        p["squad_season"] = season
+        p["season_stats"] = {
+            "matches": r["season_matches"],
+            "runs": r["season_runs"],
+            "wickets": r["season_wickets"],
+            "strike_rate": r["season_sr"],
+        }
+        p["already_drafted"] = r["id"] in exclude_ids
+        available.append(p)
+
+    wk_in = [p for p in available if p["is_wicketkeeper"] and not p["already_drafted"]]
+    picked = available[:18]
+    if wk_in and not any(p["is_wicketkeeper"] and not p["already_drafted"] for p in picked):
+        picked[-1] = wk_in[0]
+
+    return {
+        "squad_key": f"{team_name}|{season}",
+        "team": team_name,
+        "team_code": t_info["code"],
+        "team_color": t_info["color"],
+        "team_accent": t_info["accent"],
+        "season": season,
+        "is_champion": IPL_CHAMPIONS.get(season) == team_name,
+        "players": picked,
+    }
+
+
+# ==================== HEAD-TO-HEAD T20 MATCH ENGINE ====================
+
+def simulate_ball(
+    batter: dict[str, Any],
+    bowler: dict[str, Any],
+    over_num: int,
+    rng: random.Random,
+    aggression: float = 1.0,
+    captain_bonus: float = 0.0,
+) -> tuple[int, bool, str]:
+    bat = min(99.0, batter["ratings"]["batting"] + captain_bonus)
+    pwr = min(99.0, batter["ratings"]["power"] + captain_bonus * 0.5)
+    bwl = bowler["ratings"]["bowling"]
+
+    if over_num < 6:
+        phase_run = 1.08
+        phase_wkt = 0.94
+    elif over_num >= 15:
+        phase_run = 1.24
+        phase_wkt = 1.18
+    else:
+        phase_run = 0.94
+        phase_wkt = 0.86
+
+    bat_edge = (bat - 64.0) / 35.0
+    pwr_edge = (pwr - 64.0) / 35.0
+    bwl_edge = (bwl - 66.0) / 35.0
+
+    p_wkt = 0.044 * phase_wkt * (aggression ** 0.65)
+    p_wkt *= math.exp(0.42 * bwl_edge - 0.44 * bat_edge + 0.06 * max(0.0, pwr_edge - bat_edge))
+    p_wkt = max(0.015, min(0.18, p_wkt))
+
+    p_six = 0.056 * phase_run * aggression * math.exp(0.76 * pwr_edge - 0.36 * bwl_edge)
+    p_four = 0.112 * phase_run * math.sqrt(aggression) * math.exp(0.40 * pwr_edge + 0.24 * bat_edge - 0.34 * bwl_edge)
+    p_six = max(0.006, min(0.26, p_six))
+    p_four = max(0.022, min(0.28, p_four))
+
+    p_dot = 0.34 * math.exp(0.36 * bwl_edge - 0.30 * bat_edge - 0.18 * pwr_edge) / max(0.85, math.sqrt(aggression))
+    p_dot = max(0.12, min(0.60, p_dot))
+    p_two = 0.075 * math.exp(0.14 * bat_edge)
+    p_three = 0.006
+
+    non_single = p_wkt + p_six + p_four + p_dot + p_two + p_three
+    if non_single > 0.94:
+        s = 0.94 / non_single
+        p_wkt, p_six, p_four, p_dot, p_two, p_three = (
+            p_wkt * s, p_six * s, p_four * s, p_dot * s, p_two * s, p_three * s,
+        )
+        non_single = 0.94
+    p_one = 1.0 - non_single
+
+    roll = rng.random()
+    cum = 0.0
+    for outcome, prob in (("W", p_wkt), (6, p_six), (4, p_four), (3, p_three), (2, p_two), (1, p_one), (0, p_dot)):
+        cum += prob
+        if roll <= cum:
+            if outcome == "W":
+                dismissal = rng.choices(
+                    ["Caught", "Bowled", "LBW", "Caught behind", "Stumped", "Run out"],
+                    weights=[54, 19, 10, 8, 5, 4],
+                    k=1,
+                )[0]
+                return (0, True, dismissal)
+            return (int(outcome), False, "")
+    return (0, False, "")
+
+
+def select_bowling_attack(xi: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pick the top 5 bowlers from a player's drafted Playing XI."""
+    ranked = sorted(xi, key=lambda p: (-p["ratings"]["bowling"], -p["matches"]))
+    return ranked[: min(5, len(ranked))]
+
+
+def simulate_innings(
+    batting_team_name: str,
+    bowling_team_name: str,
+    lineup: list[dict[str, Any]],
+    bowlers: list[dict[str, Any]],
+    captain_id: str | None,
+    rng: random.Random,
+    target: int | None = None,
+    max_overs: int = 20,
+) -> dict[str, Any]:
+    captain_bonus = 2.0 if captain_id and any(p["id"] == captain_id for p in lineup) else 0.0
+    max_wkts = min(10, len(lineup) - 1) if len(lineup) > 1 else 1
+    score = 0
+    wickets = 0
+    legal_balls = 0
+    total_fours = 0
+    total_sixes = 0
+    next_team_milestone = 50
+    fow: list[str] = []
+    events: list[dict[str, Any]] = []
+    over_log: list[dict[str, Any]] = []
+
+    bat_card = {
+        p["id"]: {
+            "id": p["id"],
+            "name": p["name"],
+            "role_badge": p["role_badge"],
+            "team_code": p.get("squad_team_code") or p["team_code"],
+            "team_color": p.get("squad_team_color") or p["team_color"],
+            "year": p.get("squad_season") or p["last_season"],
+            "ratings": p["ratings"],
+            "runs": 0,
+            "balls": 0,
+            "fours": 0,
+            "sixes": 0,
+            "out": False,
+            "dismissal": "",
+            "batted": False,
+            "m50": False,
+            "m100": False,
+        }
+        for p in lineup
+    }
+    bowl_card = {
+        b["id"]: {
+            "id": b["id"],
+            "name": b["name"],
+            "team_code": b.get("squad_team_code") or b["team_code"],
+            "team_color": b.get("squad_team_color") or b["team_color"],
+            "ratings": b["ratings"],
+            "balls": 0,
+            "runs": 0,
+            "wickets": 0,
+        }
+        for b in bowlers
+    }
+
+    striker_idx = 0
+    non_striker_idx = 1 if len(lineup) > 1 else 0
+    bat_card[lineup[striker_idx]["id"]]["batted"] = True
+    if len(lineup) > 1:
+        bat_card[lineup[non_striker_idx]["id"]]["batted"] = True
+    next_idx = 2 if len(lineup) > 2 else len(lineup)
+    chased = False
+
+    for over_num in range(max_overs):
+        if wickets >= max_wkts or chased:
+            break
+        bowler = bowlers[over_num % len(bowlers)]
+        over_runs = 0
+        over_wkts = 0
+        over_balls = []
+
+        for _ in range(6):
+            if wickets >= max_wkts or (target is not None and score >= target):
+                break
+            striker = lineup[striker_idx]
+            if target is not None:
+                balls_left = max_overs * 6 - legal_balls
+                req_rr = ((target - score) / (balls_left / 6.0)) if balls_left > 0 else 18.0
+                aggression = max(0.84, min(1.38, req_rr / 9.8))
+            else:
+                aggression = 1.04 if over_num >= 16 else (1.02 if over_num < 6 else 0.96)
+
+            runs, is_wkt, dismissal = simulate_ball(striker, bowler, over_num, rng, aggression, captain_bonus)
+            legal_balls += 1
+            ov_now = f"{legal_balls // 6}.{legal_balls % 6}"
+            bs = bat_card[striker["id"]]
+            ws = bowl_card[bowler["id"]]
+            bs["balls"] += 1
+            ws["balls"] += 1
+
+            if is_wkt:
+                wickets += 1
+                over_wkts += 1
+                bs["out"] = True
+                bs["dismissal"] = dismissal
+                ws["wickets"] += 1
+                over_balls.append("W")
+                fow.append(f"{score}/{wickets} ({striker['name']}, {ov_now})")
+                events.append({
+                    "type": "wicket",
+                    "badge": "W",
+                    "title": striker["name"],
+                    "subtitle": f"{dismissal} · {bs['runs']}({bs['balls']}) · b {bowler['name']}",
+                    "score": f"{score}/{wickets}",
+                    "over": ov_now,
+                })
+                if wickets < max_wkts and next_idx < len(lineup):
+                    striker_idx = next_idx
+                    bat_card[lineup[striker_idx]["id"]]["batted"] = True
+                    next_idx += 1
+            else:
+                score += runs
+                over_runs += runs
+                bs["runs"] += runs
+                ws["runs"] += runs
+                if runs == 4:
+                    bs["fours"] += 1
+                    total_fours += 1
+                elif runs == 6:
+                    bs["sixes"] += 1
+                    total_sixes += 1
+                over_balls.append(str(runs))
+
+                if not bs["m50"] and bs["runs"] >= 50:
+                    bs["m50"] = True
+                    events.append({
+                        "type": "fifty",
+                        "badge": "50",
+                        "title": striker["name"],
+                        "subtitle": f"Half-century off {bs['balls']} balls ({bs['fours']}×4, {bs['sixes']}×6)",
+                        "score": f"{score}/{wickets}",
+                        "over": ov_now,
+                    })
+                if not bs["m100"] and bs["runs"] >= 100:
+                    bs["m100"] = True
+                    events.append({
+                        "type": "hundred",
+                        "badge": "100",
+                        "title": striker["name"],
+                        "subtitle": f"CENTURY off {bs['balls']} balls!",
+                        "score": f"{score}/{wickets}",
+                        "over": ov_now,
+                    })
+                while score >= next_team_milestone and next_team_milestone <= 300:
+                    events.append({
+                        "type": "team",
+                        "badge": str(next_team_milestone),
+                        "title": f"{batting_team_name.upper()} {next_team_milestone}",
+                        "subtitle": f"Reached in {ov_now} ov",
+                        "score": f"{score}/{wickets}",
+                        "over": ov_now,
+                    })
+                    next_team_milestone += 50
+
+                if runs % 2 == 1 and len(lineup) > 1:
+                    striker_idx, non_striker_idx = non_striker_idx, striker_idx
+
+            if target is not None and score >= target:
+                chased = True
+                break
+
+        over_log.append({
+            "over": over_num + 1,
+            "bowler": bowler["name"],
+            "runs": over_runs,
+            "wickets": over_wkts,
+            "score_after": score,
+            "wickets_after": wickets,
+            "events": over_balls,
+        })
+        if len(lineup) > 1 and not chased:
+            striker_idx, non_striker_idx = non_striker_idx, striker_idx
+
+    batting_list = [
+        {
+            **bat_card[p["id"]],
+            "strike_rate": round(bat_card[p["id"]]["runs"] / bat_card[p["id"]]["balls"] * 100.0, 1)
+            if bat_card[p["id"]]["balls"] > 0 else 0.0,
+        }
+        for p in lineup
+    ]
+    bowling_list = [
+        {
+            **bowl_card[b["id"]],
+            "overs": f"{bowl_card[b['id']]['balls'] // 6}.{bowl_card[b['id']]['balls'] % 6}",
+            "economy": round(bowl_card[b["id"]]["runs"] / (bowl_card[b["id"]]["balls"] / 6.0), 2)
+            if bowl_card[b["id"]]["balls"] > 0 else 0.0,
+        }
+        for b in bowlers
+    ]
+
+    return {
+        "batting_team": batting_team_name,
+        "bowling_team": bowling_team_name,
+        "score": score,
+        "wickets": wickets,
+        "overs": f"{legal_balls // 6}.{legal_balls % 6}",
+        "balls_used": legal_balls,
+        "balls_remaining": max_overs * 6 - legal_balls,
+        "run_rate": round(score / (legal_balls / 6.0), 2) if legal_balls else 0.0,
+        "fours": total_fours,
+        "sixes": total_sixes,
+        "target": target,
+        "chased": chased,
+        "fow": fow,
+        "events": events,
+        "batting_card": batting_list,
+        "bowling_card": bowling_list,
+        "over_summary": over_log,
+    }
+
+
+def team_rating_summary(xi: list[dict[str, Any]], bowlers: list[dict[str, Any]], captain_id: str | None = None) -> dict[str, Any]:
+    top7 = xi[: min(7, len(xi))]
+    bat_avg = round(sum(p["ratings"]["batting"] for p in top7) / max(1, len(top7)))
+    pwr_avg = round(sum(p["ratings"]["power"] for p in top7) / max(1, len(top7)))
+    bwl_avg = round(sum(b["ratings"]["bowling"] for b in bowlers) / max(1, len(bowlers)))
+
+    # Real cricket team-balance pillars (0-100 scale)
+    has_wk = any(p.get("is_wicketkeeper") for p in xi)
+    has_cap = bool(captain_id and any(p["id"] == captain_id for p in xi))
+    genuine_bowlers = sum(1 for p in xi if p["ratings"]["bowling"] >= 62)
+    genuine_batters = sum(1 for p in xi if max(p["ratings"]["batting"], p["ratings"]["power"]) >= 65)
+    ar_count = sum(1 for p in xi if p["role"] == "All-Rounder" or (p["ratings"]["bowling"] >= 58 and max(p["ratings"]["batting"], p["ratings"]["power"]) >= 62))
+
+    bat_pts = round(min(25.0, (bat_avg / 92.0) * 25.0), 1)
+    pwr_pts = round(min(20.0, (pwr_avg / 90.0) * 20.0), 1)
+    bwl_pts = round(min(25.0, (bwl_avg / 90.0) * 25.0), 1)
+    # 5 genuine bowlers = full credit; fewer bowlers penalizes bowling balance
+    bwl_depth_pen = max(0, 5 - genuine_bowlers) * 3.5
+    bat_depth_pen = max(0, 5 - genuine_batters) * 2.5
+    ar_pts = round(min(10.0, ar_count * 3.5), 1)
+    wk_pts = 12.0 if has_wk else -12.0
+    cap_pts = 4.0 if has_cap else 0.0
+    shape_pts = 4.0 if (genuine_batters >= 5 and genuine_bowlers >= 5) else 0.0
+
+    balance_score = int(round(max(0.0, min(100.0, bat_pts + pwr_pts + bwl_pts + ar_pts + wk_pts + cap_pts + shape_pts - bwl_depth_pen - bat_depth_pen))))
+
+    return {
+        "batting": bat_avg,
+        "power": pwr_avg,
+        "bowling": bwl_avg,
+        "overall": round(0.38 * bat_avg + 0.28 * pwr_avg + 0.34 * bwl_avg),
+        "balance_score": balance_score,
+        "has_wk": has_wk,
+        "has_cap": has_cap,
+        "genuine_bowlers": genuine_bowlers,
+        "genuine_batters": genuine_batters,
+        "all_rounders": ar_count,
+        "breakdown": {
+            "batting": bat_pts,
+            "power": pwr_pts,
+            "bowling": round(max(0.0, bwl_pts - bwl_depth_pen), 1),
+            "versatility": ar_pts,
+            "wk_bonus": wk_pts,
+            "cap_bonus": cap_pts,
+            "shape_bonus": shape_pts,
+        },
+    }
+
+
+def run_h2h_match(
+    p1_name: str,
+    p1_xi: list[dict[str, Any]],
+    p1_cap: str | None,
+    p2_name: str,
+    p2_xi: list[dict[str, Any]],
+    p2_cap: str | None,
+    max_overs: int = 20,
+    seed: int | None = None,
+    bat_first: int | None = None,
+    toss_text: str | None = None,
+) -> dict[str, Any]:
+    rng = random.Random(seed)
+    p1_bowlers = select_bowling_attack(p1_xi)
+    p2_bowlers = select_bowling_attack(p2_xi)
+    p1_summary = team_rating_summary(p1_xi, p1_bowlers, p1_cap)
+    p2_summary = team_rating_summary(p2_xi, p2_bowlers, p2_cap)
+
+    # Apply a subtle, realistic Team Balance edge (strong teams stay favored ~75-80% without eliminating cricket upsets!)
+    def balance_mod(summary: dict[str, Any]) -> float:
+        mod = (summary["balance_score"] - 70.0) * 0.055
+        if not summary["has_wk"]:
+            mod -= 3.0
+        return max(-4.5, min(3.0, mod))
+
+    p1_eff_cap = (p1_cap if p1_summary["has_cap"] else None)
+    p2_eff_cap = (p2_cap if p2_summary["has_cap"] else None)
+
+    # Clone lineup ratings gently nudged by team balance (keeps match outcomes natural & competitive)
+    def apply_balance_to_xi(xi: list[dict[str, Any]], mod: float) -> list[dict[str, Any]]:
+        out = []
+        for p in xi:
+            cp = dict(p)
+            cp["ratings"] = {
+                **p["ratings"],
+                "batting": max(12, min(99, round(p["ratings"]["batting"] + mod))),
+                "power": max(12, min(99, round(p["ratings"]["power"] + mod * 0.6))),
+                "bowling": max(12, min(99, round(p["ratings"]["bowling"] + mod * 0.5))),
+            }
+            out.append(cp)
+        return out
+
+    p1_sim_xi = apply_balance_to_xi(p1_xi, balance_mod(p1_summary))
+    p2_sim_xi = apply_balance_to_xi(p2_xi, balance_mod(p2_summary))
+    p1_sim_bowlers = select_bowling_attack(p1_sim_xi)
+    p2_sim_bowlers = select_bowling_attack(p2_sim_xi)
+
+    # Use explicit interactive toss result when provided, otherwise random toss
+    if bat_first in (1, 2):
+        toss_winner = bat_first
+    else:
+        toss_winner = rng.choice([1, 2])
+        bat_first = toss_winner
+    if not toss_text:
+        toss_text = f"{p1_name if toss_winner == 1 else p2_name} won the toss and elected to bat first"
+
+    if bat_first == 1:
+        inn1 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=None, max_overs=max_overs)
+        inn2 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs)
+        bat_second = 2
+    else:
+        inn1 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=None, max_overs=max_overs)
+        inn2 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs)
+        bat_second = 1
+
+    # Strict WK forfeit override if only ONE side fulfilled the mandatory WK rule
+    wk_reason = None
+    if p1_summary["has_wk"] and not p2_summary["has_wk"]:
+        winner_slot = 1
+        winner_name = p1_name
+        margin_text = f"{p1_name.upper()} WON — OPPONENT MISSING WICKETKEEPER (WK REQUIRED)"
+        wk_reason = "wk_rule"
+    elif p2_summary["has_wk"] and not p1_summary["has_wk"]:
+        winner_slot = 2
+        winner_name = p2_name
+        margin_text = f"{p2_name.upper()} WON — OPPONENT MISSING WICKETKEEPER (WK REQUIRED)"
+        wk_reason = "wk_rule"
+    elif inn2["score"] > inn1["score"]:
+        winner_slot = bat_second
+        winner_name = p1_name if winner_slot == 1 else p2_name
+        max_w = min(10, (len(p1_xi) if winner_slot == 1 else len(p2_xi)) - 1)
+        w_left = max_w - inn2["wickets"]
+        b_left = inn2["balls_remaining"]
+        margin_text = (
+            f"{winner_name.upper()} WON BY {w_left} WICKET{'S' if w_left != 1 else ''}"
+            f" ({b_left} BALL{'S' if b_left != 1 else ''} LEFT)"
+        )
+    elif inn1["score"] > inn2["score"]:
+        winner_slot = bat_first
+        winner_name = p1_name if winner_slot == 1 else p2_name
+        diff = inn1["score"] - inn2["score"]
+        margin_text = f"{winner_name.upper()} WON BY {diff} RUN{'S' if diff != 1 else ''}"
+    else:
+        # Tie-breaker: higher Team Balance Score wins!
+        if p1_summary["balance_score"] > p2_summary["balance_score"]:
+            winner_slot = 1
+            winner_name = p1_name
+            margin_text = f"SCORES TIED — {p1_name.upper()} WON ON TEAM BALANCE ({p1_summary['balance_score']} vs {p2_summary['balance_score']})"
+        elif p2_summary["balance_score"] > p1_summary["balance_score"]:
+            winner_slot = 2
+            winner_name = p2_name
+            margin_text = f"SCORES TIED — {p2_name.upper()} WON ON TEAM BALANCE ({p2_summary['balance_score']} vs {p1_summary['balance_score']})"
+        else:
+            winner_slot = 0
+            winner_name = "TIE"
+            margin_text = "MATCH & BALANCE TIED — SUPER OVER!"
+
+    # Player of the Match (impact points across batting & bowling)
+    impacts = []
+    for inn in (inn1, inn2):
+        for b in inn["batting_card"]:
+            pts = b["runs"] + b["sixes"] * 3 + b["fours"] * 1.5 - max(0, b["balls"] - b["runs"]) * 0.4
+            impacts.append((pts, {
+                "name": b["name"],
+                "team": inn["batting_team"],
+                "line": f"{b['runs']}{'*' if not b['out'] else ''} ({b['balls']}) · {b['fours']}×4, {b['sixes']}×6",
+            }))
+        for w in inn["bowling_card"]:
+            econ_bonus = max(0, (9.0 - w["economy"]) * 4) if w["balls"] >= 12 else 0
+            pts = w["wickets"] * 24 + econ_bonus
+            impacts.append((pts, {
+                "name": w["name"],
+                "team": inn["bowling_team"],
+                "line": f"{w['wickets']}/{w['runs']} in {w['overs']} ov (Econ {w['economy']})",
+            }))
+    potm = max(impacts, key=lambda x: x[0])[1] if impacts else None
+
+    return {
+        "max_overs": max_overs,
+        "toss_winner": toss_winner,
+        "toss_text": toss_text,
+        "winner_slot": winner_slot,
+        "winner_name": winner_name,
+        "result_text": margin_text,
+        "potm": potm,
+        "p1_name": p1_name,
+        "p2_name": p2_name,
+        "p1_ratings": p1_summary,
+        "p2_ratings": p2_summary,
+        "wk_rule_triggered": wk_reason is not None,
+        "bat_first": bat_first,
+        "innings1": inn1,
+        "innings2": inn2,
+    }
+
+
+# ==================== MULTIPLAYER ROOMS & BOT AI ====================
+
+def clean_name(raw: Any, fallback: str) -> str:
+    s = re.sub(r"[^A-Za-z0-9 _'-]", "", str(raw or "")).strip()[:18]
+    return s.upper() if s else fallback
+
+
+def gen_room_code() -> str:
+    for _ in range(50):
+        code = "".join(secrets.choice(ROOM_CHARS) for _ in range(5))
+        if code not in ROOMS:
+            return code
+    return secrets.token_hex(3).upper()
+
+
+def cleanup_old_rooms() -> None:
+    now = time.time()
+    stale = [c for c, r in ROOMS.items() if now - r["updated_at"] > 7200]
+    for c in stale:
+        ROOMS.pop(c, None)
+        if c in MATCH_QUEUE:
+            MATCH_QUEUE.remove(c)
+
+
+def new_player_slot(name: str, is_bot: bool = False) -> dict[str, Any]:
+    return {
+        "name": name,
+        "token": secrets.token_urlsafe(16),
+        "is_bot": is_bot,
+        "slots": [None] * 11,
+        "captain_id": None,
+        "rerolls_left": 1,
+    }
+
+
+def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
+    p1 = room["players"][1]
+    p2 = room["players"].get(2)
+    return {
+        "code": room["code"],
+        "mode": room["mode"],
+        "status": room["status"],  # waiting | drafting | completed
+        "turn": room["turn"],
+        "first_turn": room["first_turn"],
+        "current_squad": room["current_squad"],
+        "p1": {
+            "name": p1["name"],
+            "is_bot": p1["is_bot"],
+            "slots": p1["slots"],
+            "filled": sum(1 for x in p1["slots"] if x is not None),
+            "has_wk": any(x and x.get("is_wicketkeeper") for x in p1["slots"]),
+            "captain_id": p1["captain_id"],
+            "rerolls_left": p1["rerolls_left"],
+        },
+        "p2": (
+            {
+                "name": p2["name"],
+                "is_bot": p2["is_bot"],
+                "slots": p2["slots"],
+                "filled": sum(1 for x in p2["slots"] if x is not None),
+                "has_wk": any(x and x.get("is_wicketkeeper") for x in p2["slots"]),
+                "captain_id": p2["captain_id"],
+                "rerolls_left": p2["rerolls_left"],
+            }
+            if p2
+            else None
+        ),
+        "last_pick": room.get("last_pick"),
+        "toss": room.get("toss"),
+        "match_result": room.get("match_result"),
+    }
+
+
+def room_drafted_ids(room: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    for pdata in room["players"].values():
+        for p in pdata["slots"]:
+            if p:
+                ids.add(p["id"])
+    return ids
+
+
+def find_player_slot_num(room: dict[str, Any], token: str) -> int | None:
+    for snum, pdata in room["players"].items():
+        if pdata["token"] == token:
+            return snum
+    return None
+
+
+def maybe_finish_match(room: dict[str, Any]) -> None:
+    p1 = room["players"][1]
+    p2 = room["players"].get(2)
+    if not p2:
+        return
+    if all(x is not None for x in p1["slots"]) and all(x is not None for x in p2["slots"]):
+        if not p1["captain_id"]:
+            p1["captain_id"] = p1["slots"][0]["id"]
+        if not p2["captain_id"]:
+            p2["captain_id"] = p2["slots"][0]["id"]
+        room["current_squad"] = None
+        room["status"] = "toss"
+        room["toss"] = {
+            "caller": 1,
+            "call": None,
+            "coin": None,
+            "winner": None,
+            "choice": None,
+        }
+
+
+def bot_take_turn(conn: sqlite3.Connection, room: dict[str, Any]) -> None:
+    """Smart AI opponent picks a strong, balanced player from a fresh random IPL squad."""
+    bot_num = room["turn"]
+    bot = room["players"].get(bot_num)
+    if not bot or not bot["is_bot"] or room["status"] != "drafting":
+        return
+
+    empty_slots = [i + 1 for i, x in enumerate(bot["slots"]) if x is None]
+    if not empty_slots:
+        return
+
+    has_wk = any(x and x.get("is_wicketkeeper") for x in bot["slots"])
+    need_wk = (not has_wk) and len(empty_slots) <= 3
+    ex_ids = room_drafted_ids(room)
+    squad = spin_squad(conn, ex_ids, set(room["used_squads"]), need_wk=need_wk)
+    room["used_squads"].append(squad["squad_key"])
+
+    candidates = [p for p in squad["players"] if not p.get("already_drafted")]
+    if not candidates:
+        return
+
+    # Smart scoring: balance batting/power early & bowling depth if lacking bowlers
+    bowl_count = sum(1 for x in bot["slots"] if x and x["ratings"]["bowling"] >= 68)
+    best_p = None
+    best_score = -1.0
+    best_slot = empty_slots[0]
+
+    for p in candidates:
+        eligible = [s for s in p["positions"] if s in empty_slots] or empty_slots
+        score = float(p["ratings"]["overall"])
+        if need_wk and p["is_wicketkeeper"]:
+            score += 45.0
+        elif not has_wk and p["is_wicketkeeper"]:
+            score += 8.0
+        if bowl_count < 5 and p["ratings"]["bowling"] >= 72:
+            score += 12.0
+        if any(s <= 6 for s in eligible) and max(p["ratings"]["batting"], p["ratings"]["power"]) >= 82:
+            score += 7.0
+        if score > best_score:
+            best_score = score
+            best_p = p
+            # Put stronger batters up top, stronger bowlers lower
+            if p["role"] == "Bowler":
+                best_slot = max(eligible)
+            else:
+                best_slot = min(eligible)
+
+    if best_p:
+        bot["slots"][best_slot - 1] = best_p
+        if not bot["captain_id"] and best_p["role"] != "Bowler":
+            bot["captain_id"] = best_p["id"]
+        room["last_pick"] = {
+            "by": bot_num,
+            "by_name": bot["name"],
+            "player_name": best_p["name"],
+            "slot": best_slot,
+            "team_code": best_p["squad_team_code"],
+            "season": best_p["squad_season"],
+        }
+
+    # Switch turn back to other player if they still have empty slots
+    other = 1 if bot_num == 2 else 2
+    if any(x is None for x in room["players"][other]["slots"]):
+        room["turn"] = other
+    room["current_squad"] = None
+    room["updated_at"] = time.time()
+    maybe_finish_match(room)
+
+
+# ==================== HTTP HANDLER ====================
+
+class IPLHandler(BaseHTTPRequestHandler):
+    def _send_cors(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
+    def _send_json(self, payload: Any, status: int = 200) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._send_cors()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        return json.loads(raw.decode("utf-8"))
+
+    def _serve_static(self, rel_path: str) -> bool:
+        if not PUBLIC_DIR.exists():
+            return False
+        clean = rel_path.lstrip("/") or "index.html"
+        public_root = PUBLIC_DIR.resolve()
+        target = (PUBLIC_DIR / clean).resolve()
+        if not str(target).startswith(str(public_root)):
+            return False
+        if not target.is_file():
+            if "." not in clean and (PUBLIC_DIR / "index.html").is_file():
+                target = PUBLIC_DIR / "index.html"
+            else:
+                return False
+        mime, _ = mimetypes.guess_type(str(target))
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", mime or "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self._send_cors()
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors()
+        self.end_headers()
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/") or "/"
+        params = parse_qs(parsed.query)
+
+        if not path.startswith("/api"):
+            if self._serve_static(path):
+                return
+            self._send_json({"error": "Not found"}, 404)
+            return
+
+        try:
+            with get_conn() as conn:
+                if path == "/api/health":
+                    rows = conn.execute("SELECT key, value FROM metadata").fetchall()
+                    meta = {r["key"]: json.loads(r["value"]) for r in rows}
+                    with ROOMS_LOCK:
+                        active_rooms = len(ROOMS)
+                    self._send_json({"status": "ok", "active_rooms": active_rooms, **meta})
+                    return
+
+                if path == "/api/squad-meta":
+                    rows = conn.execute("SELECT key, value FROM metadata").fetchall()
+                    meta = {r["key"]: json.loads(r["value"]) for r in rows}
+                    self._send_json({
+                        "total_players": meta.get("total_players", 809),
+                        "total_matches": meta.get("total_matches", 1243),
+                        "date_start": meta.get("date_start", "2008-04-18"),
+                        "date_end": meta.get("date_end", "2026-05-31"),
+                        "champions": IPL_CHAMPIONS,
+                        "teams": TEAM_META,
+                    })
+                    return
+
+                if path.startswith("/api/rooms/"):
+                    code = path.split("/api/rooms/", 1)[1].split("/")[0].upper()
+                    with ROOMS_LOCK:
+                        cleanup_old_rooms()
+                        room = ROOMS.get(code)
+                        if not room:
+                            self._send_json({"error": f"Room '{code}' not found"}, 404)
+                            return
+                        self._send_json(serialize_room(room))
+                    return
+
+                if path == "/api/spin-squad":
+                    ex_ids = {x.strip() for x in params.get("exclude_ids", [""])[0].split(",") if x.strip()}
+                    ex_sq = {x.strip() for x in params.get("exclude_squads", [""])[0].split(",") if x.strip()}
+                    need_wk = params.get("need_wk", ["false"])[0].lower() in ("1", "true", "yes")
+                    seed = int(params["seed"][0]) if params.get("seed") else None
+                    self._send_json(spin_squad(conn, ex_ids, ex_sq, need_wk=need_wk, seed=seed))
+                    return
+
+                if path == "/api/teams":
+                    rows = conn.execute(
+                        "SELECT last_team, COUNT(*) as count FROM players GROUP BY last_team ORDER BY last_team"
+                    ).fetchall()
+                    self._send_json({"teams": [{**get_team_info(r["last_team"]), "last_team_players": r["count"]} for r in rows]})
+                    return
+
+                if path == "/api/seasons":
+                    row = conn.execute("SELECT value FROM metadata WHERE key = 'league_rates'").fetchone()
+                    rates = json.loads(row["value"]) if row else {}
+                    pcounts = {
+                        str(r["season"]): r["c"]
+                        for r in conn.execute("SELECT season, COUNT(*) as c FROM player_seasons GROUP BY season").fetchall()
+                    }
+                    seasons = [
+                        {
+                            "season": int(s),
+                            "matches": info["matches"],
+                            "avg_run_rate": round(info["rpo"], 2),
+                            "players": pcounts.get(s, 0),
+                            "champion": IPL_CHAMPIONS.get(int(s), ""),
+                        }
+                        for s, info in sorted(rates.items())
+                    ]
+                    self._send_json({"seasons": seasons})
+                    return
+
+                if path == "/api/leaderboard":
+                    stat = (params.get("stat", ["overall"])[0]).lower()
+                    if stat not in ("overall", "batting", "power", "bowling"):
+                        self._send_json({"error": "Invalid stat"}, 400)
+                        return
+                    limit = max(1, min(100, int(params.get("limit", ["25"])[0])))
+                    where_sql, args = build_filter_clause(params)
+                    rows = conn.execute(
+                        f"SELECT * FROM players {where_sql} ORDER BY {stat} DESC, matches DESC, name ASC LIMIT ?",
+                        (*args, limit),
+                    ).fetchall()
+                    self._send_json({"stat": stat, "count": len(rows), "players": [row_to_player(r, compact=True) for r in rows]})
+                    return
+
+                if path == "/api/random":
+                    count = max(1, min(20, int(params.get("count", ["1"])[0])))
+                    where_sql, args = build_filter_clause(params)
+                    rows = conn.execute(f"SELECT * FROM players {where_sql}", args).fetchall()
+                    if not rows:
+                        self._send_json({"error": "No players match", "players": []}, 404)
+                        return
+                    picked = random.sample(rows, min(count, len(rows)))
+                    self._send_json({"pool_size": len(rows), "count": len(picked), "players": [row_to_player(r, compact=True) for r in picked]})
+                    return
+
+                if path == "/api/players":
+                    sort_key = (params.get("sort", ["overall"])[0]).lower()
+                    col = ALLOWED_SORTS.get(sort_key, "overall")
+                    order_raw = (params.get("order", ["asc" if col in ("name", "economy") else "desc"])[0]).upper()
+                    order = "ASC" if order_raw == "ASC" else "DESC"
+                    limit = max(1, min(1000, int(params.get("limit", ["50"])[0])))
+                    offset = max(0, int(params.get("offset", ["0"])[0]))
+                    where_sql, args = build_filter_clause(params)
+                    total = conn.execute(f"SELECT COUNT(*) FROM players {where_sql}", args).fetchone()[0]
+                    rows = conn.execute(
+                        f"SELECT * FROM players {where_sql} ORDER BY {col} {order}, matches DESC, name ASC LIMIT ? OFFSET ?",
+                        (*args, limit, offset),
+                    ).fetchall()
+                    self._send_json({
+                        "total": total,
+                        "limit": limit,
+                        "offset": offset,
+                        "count": len(rows),
+                        "players": [row_to_player(r, compact=True) for r in rows],
+                    })
+                    return
+
+                if path.startswith("/api/players/"):
+                    pid = path.split("/api/players/", 1)[1].strip()
+                    row = conn.execute("SELECT * FROM players WHERE id = ?", (pid,)).fetchone()
+                    if not row:
+                        self._send_json({"error": "Player not found"}, 404)
+                        return
+                    player = row_to_player(row, compact=False)
+                    s_rows = conn.execute("SELECT * FROM player_seasons WHERE player_id = ? ORDER BY season ASC", (pid,)).fetchall()
+                    player["season_breakdown"] = [dict(sr) for sr in s_rows]
+                    self._send_json(player)
+                    return
+
+                self._send_json({"error": f"Route '{path}' not found"}, 404)
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip("/")
+
+        try:
+            body = self._read_json_body()
+            with get_conn() as conn:
+                # ---- CREATE PRIVATE / BOT ROOM ----
+                if path == "/api/rooms/create":
+                    mode = str(body.get("mode", "private")).lower()
+                    name = clean_name(body.get("player_name"), "PLAYER 1")
+                    with ROOMS_LOCK:
+                        cleanup_old_rooms()
+                        code = gen_room_code()
+                        p1 = new_player_slot(name, is_bot=False)
+                        room: dict[str, Any] = {
+                            "code": code,
+                            "mode": mode,
+                            "status": "waiting",
+                            "turn": 1,
+                            "first_turn": 1,
+                            "players": {1: p1},
+                            "used_squads": [],
+                            "current_squad": None,
+                            "last_pick": None,
+                            "match_result": None,
+                            "updated_at": time.time(),
+                        }
+                        if mode == "bot":
+                            p2 = new_player_slot(random.choice(BOT_NAMES), is_bot=True)
+                            room["players"][2] = p2
+                            room["status"] = "drafting"
+                        ROOMS[code] = room
+                        self._send_json({
+                            "code": code,
+                            "player_num": 1,
+                            "player_token": p1["token"],
+                            "room": serialize_room(room),
+                        })
+                    return
+
+                # ---- JOIN ROOM BY CODE ----
+                if path == "/api/rooms/join":
+                    code = str(body.get("code", "")).strip().upper()
+                    name = clean_name(body.get("player_name"), "PLAYER 2")
+                    with ROOMS_LOCK:
+                        room = ROOMS.get(code)
+                        if not room:
+                            self._send_json({"error": f"Room '{code}' not found"}, 404)
+                            return
+                        if 2 in room["players"]:
+                            self._send_json({"error": "This room is already full"}, 400)
+                            return
+                        if name == room["players"][1]["name"]:
+                            name = f"{name} 2"
+                        p2 = new_player_slot(name, is_bot=False)
+                        room["players"][2] = p2
+                        room["status"] = "drafting"
+                        room["updated_at"] = time.time()
+                        if code in MATCH_QUEUE:
+                            MATCH_QUEUE.remove(code)
+                        self._send_json({
+                            "code": code,
+                            "player_num": 2,
+                            "player_token": p2["token"],
+                            "room": serialize_room(room),
+                        })
+                    return
+
+                # ---- RANDOM MATCHMAKING QUEUE ----
+                if path == "/api/rooms/matchmake":
+                    name = clean_name(body.get("player_name"), "CHALLENGER")
+                    with ROOMS_LOCK:
+                        cleanup_old_rooms()
+                        # Try to pair with a waiting room in the queue
+                        while MATCH_QUEUE:
+                            cand_code = MATCH_QUEUE.pop(0)
+                            room = ROOMS.get(cand_code)
+                            if room and room["status"] == "waiting" and 2 not in room["players"]:
+                                if name == room["players"][1]["name"]:
+                                    name = f"{name} 2"
+                                p2 = new_player_slot(name, is_bot=False)
+                                room["players"][2] = p2
+                                room["status"] = "drafting"
+                                room["updated_at"] = time.time()
+                                self._send_json({
+                                    "code": cand_code,
+                                    "player_num": 2,
+                                    "player_token": p2["token"],
+                                    "matched": True,
+                                    "room": serialize_room(room),
+                                })
+                                return
+
+                        # Otherwise create a waiting room and enqueue it
+                        code = gen_room_code()
+                        p1 = new_player_slot(name, is_bot=False)
+                        room = {
+                            "code": code,
+                            "mode": "random",
+                            "status": "waiting",
+                            "turn": 1,
+                            "first_turn": 1,
+                            "players": {1: p1},
+                            "used_squads": [],
+                            "current_squad": None,
+                            "last_pick": None,
+                            "match_result": None,
+                            "updated_at": time.time(),
+                        }
+                        ROOMS[code] = room
+                        MATCH_QUEUE.append(code)
+                        self._send_json({
+                            "code": code,
+                            "player_num": 1,
+                            "player_token": p1["token"],
+                            "matched": False,
+                            "room": serialize_room(room),
+                        })
+                    return
+
+                # ---- ROOM ACTIONS (/api/rooms/{code}/{action}) ----
+                m = re.match(r"^/api/rooms/([A-Z0-9]+)/([a-z-]+)$", path)
+                if m:
+                    code, action = m.group(1), m.group(2)
+                    token = str(body.get("player_token", ""))
+                    with ROOMS_LOCK:
+                        room = ROOMS.get(code)
+                        if not room:
+                            self._send_json({"error": "Room not found"}, 404)
+                            return
+                        pnum = find_player_slot_num(room, token)
+                        if pnum is None:
+                            self._send_json({"error": "Invalid player token"}, 403)
+                            return
+                        me = room["players"][pnum]
+
+                        if action == "add-bot":
+                            if 2 in room["players"]:
+                                self._send_json(serialize_room(room))
+                                return
+                            room["players"][2] = new_player_slot(random.choice(BOT_NAMES), is_bot=True)
+                            room["mode"] = "bot"
+                            room["status"] = "drafting"
+                            room["updated_at"] = time.time()
+                            if code in MATCH_QUEUE:
+                                MATCH_QUEUE.remove(code)
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "captain":
+                            cap_id = str(body.get("captain_id", ""))
+                            if any(x and x["id"] == cap_id for x in me["slots"]):
+                                me["captain_id"] = cap_id
+                                room["updated_at"] = time.time()
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "rematch":
+                            p1 = room["players"][1]
+                            p2 = room["players"].get(2)
+                            for pd in (p1, p2):
+                                if pd:
+                                    pd["slots"] = [None] * 11
+                                    pd["captain_id"] = None
+                                    pd["rerolls_left"] = 1
+                            room["first_turn"] = 2 if room["first_turn"] == 1 else 1
+                            room["turn"] = room["first_turn"]
+                            room["status"] = "drafting" if p2 else "waiting"
+                            room["used_squads"] = []
+                            room["current_squad"] = None
+                            room["last_pick"] = None
+                            room["toss"] = None
+                            room["match_result"] = None
+                            room["updated_at"] = time.time()
+                            if room["status"] == "drafting" and room["players"][room["turn"]]["is_bot"]:
+                                bot_take_turn(conn, room)
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "toss-call":
+                            if room["status"] != "toss" or not room.get("toss"):
+                                self._send_json({"error": "Not in toss phase"}, 400)
+                                return
+                            t = room["toss"]
+                            if t["winner"] is not None:
+                                self._send_json(serialize_room(room))
+                                return
+                            if pnum != t["caller"]:
+                                self._send_json({"error": "Waiting for toss caller"}, 409)
+                                return
+                            call_val = str(body.get("call", "")).lower()
+                            if call_val not in ("heads", "tails"):
+                                self._send_json({"error": "call must be 'heads' or 'tails'"}, 400)
+                                return
+                            coin = random.choice(["heads", "tails"])
+                            winner = t["caller"] if coin == call_val else (2 if t["caller"] == 1 else 1)
+                            t["call"] = call_val
+                            t["coin"] = coin
+                            t["winner"] = winner
+                            room["updated_at"] = time.time()
+
+                            # If bot won the toss, bot picks bat or bowl automatically!
+                            if room["players"][winner]["is_bot"]:
+                                bot_choice = random.choice(["bat", "bowl"])
+                                t["choice"] = bot_choice
+                                other = 1 if winner == 2 else 2
+                                bat_first = winner if bot_choice == "bat" else other
+                                w_name = room["players"][winner]["name"]
+                                p1 = room["players"][1]
+                                p2 = room["players"][2]
+                                room["status"] = "completed"
+                                room["match_result"] = run_h2h_match(
+                                    p1["name"], p1["slots"], p1["captain_id"],
+                                    p2["name"], p2["slots"], p2["captain_id"],
+                                    max_overs=20,
+                                    bat_first=bat_first,
+                                    toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
+                                )
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "toss-choose":
+                            if room["status"] != "toss" or not room.get("toss"):
+                                self._send_json({"error": "Not in toss phase"}, 400)
+                                return
+                            t = room["toss"]
+                            if t["winner"] is None:
+                                self._send_json({"error": "Flip the coin first"}, 400)
+                                return
+                            if pnum != t["winner"]:
+                                self._send_json({"error": "Only the toss winner can choose"}, 409)
+                                return
+                            choice = str(body.get("choice", "")).lower()
+                            if choice not in ("bat", "bowl"):
+                                self._send_json({"error": "choice must be 'bat' or 'bowl'"}, 400)
+                                return
+                            t["choice"] = choice
+                            other = 1 if pnum == 2 else 2
+                            bat_first = pnum if choice == "bat" else other
+                            w_name = room["players"][pnum]["name"]
+                            p1 = room["players"][1]
+                            p2 = room["players"][2]
+                            room["status"] = "completed"
+                            room["match_result"] = run_h2h_match(
+                                p1["name"], p1["slots"], p1["captain_id"],
+                                p2["name"], p2["slots"], p2["captain_id"],
+                                max_overs=20,
+                                bat_first=bat_first,
+                                toss_text=f"{w_name} won the toss ({t['coin'].upper()}) and elected to {choice} first",
+                            )
+                            room["updated_at"] = time.time()
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if room["status"] != "drafting":
+                            self._send_json({"error": "Draft is not active"}, 400)
+                            return
+
+                        if room["turn"] != pnum:
+                            self._send_json({"error": "Not your turn!"}, 409)
+                            return
+
+                        if action == "spin":
+                            if room["current_squad"]:
+                                self._send_json(serialize_room(room))
+                                return
+                            empty_cnt = sum(1 for x in me["slots"] if x is None)
+                            has_wk = any(x and x.get("is_wicketkeeper") for x in me["slots"])
+                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3))
+                            room["used_squads"].append(sq["squad_key"])
+                            room["current_squad"] = sq
+                            room["updated_at"] = time.time()
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "reroll":
+                            if me["rerolls_left"] <= 0:
+                                self._send_json({"error": "No re-rolls left"}, 400)
+                                return
+                            me["rerolls_left"] -= 1
+                            empty_cnt = sum(1 for x in me["slots"] if x is None)
+                            has_wk = any(x and x.get("is_wicketkeeper") for x in me["slots"])
+                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3))
+                            room["used_squads"].append(sq["squad_key"])
+                            room["current_squad"] = sq
+                            room["updated_at"] = time.time()
+                            self._send_json(serialize_room(room))
+                            return
+
+                        if action == "pick":
+                            sq = room["current_squad"]
+                            if not sq:
+                                self._send_json({"error": "Spin a squad first"}, 400)
+                                return
+                            pid = str(body.get("player_id", ""))
+                            slot_num = int(body.get("slot", 0))
+                            if slot_num < 1 or slot_num > 11 or me["slots"][slot_num - 1] is not None:
+                                self._send_json({"error": "Invalid or occupied batting slot"}, 400)
+                                return
+                            picked = next((p for p in sq["players"] if p["id"] == pid and not p.get("already_drafted")), None)
+                            if not picked:
+                                self._send_json({"error": "Player unavailable in current squad"}, 400)
+                                return
+                            if pid in room_drafted_ids(room):
+                                self._send_json({"error": "Player already drafted"}, 400)
+                                return
+
+                            # Enforce mandatory Wicketkeeper (WK) on the final slot if one is available
+                            empty_before = sum(1 for x in me["slots"] if x is None)
+                            has_wk_before = any(x and x.get("is_wicketkeeper") for x in me["slots"])
+                            sq_has_wk = any(
+                                p.get("is_wicketkeeper") and not p.get("already_drafted") and p["id"] not in room_drafted_ids(room)
+                                for p in sq["players"]
+                            )
+                            if empty_before == 1 and not has_wk_before and sq_has_wk and not picked.get("is_wicketkeeper"):
+                                self._send_json({"error": "You must pick a Wicketkeeper (WK) for your final slot!"}, 400)
+                                return
+
+                            me["slots"][slot_num - 1] = picked
+                            if not me["captain_id"] and (picked["role"] != "Bowler" or sum(1 for x in me["slots"] if x) >= 9):
+                                me["captain_id"] = picked["id"]
+                            room["last_pick"] = {
+                                "by": pnum,
+                                "by_name": me["name"],
+                                "player_name": picked["name"],
+                                "slot": slot_num,
+                                "team_code": picked["squad_team_code"],
+                                "season": picked["squad_season"],
+                            }
+                            room["current_squad"] = None
+                            other = 1 if pnum == 2 else 2
+                            if any(x is None for x in room["players"][other]["slots"]):
+                                room["turn"] = other
+                            room["updated_at"] = time.time()
+                            maybe_finish_match(room)
+                            if room["status"] == "drafting" and room["players"][room["turn"]]["is_bot"]:
+                                bot_take_turn(conn, room)
+                            self._send_json(serialize_room(room))
+                            return
+
+                    self._send_json({"error": "Unknown room action"}, 404)
+                    return
+
+                # ---- STANDALONE 1v1 SIMULATION (for Local Pass & Play mode) ----
+                if path == "/api/simulate-h2h":
+                    p1_name = clean_name(body.get("p1_name"), "PLAYER 1")
+                    p2_name = clean_name(body.get("p2_name"), "PLAYER 2")
+                    p1_xi = body.get("p1_xi")
+                    p2_xi = body.get("p2_xi")
+                    if not isinstance(p1_xi, list) or not isinstance(p2_xi, list) or not p1_xi or not p2_xi:
+                        self._send_json({"error": "p1_xi and p2_xi must be non-empty arrays"}, 400)
+                        return
+
+                    # Support passing either full player objects or IDs
+                    def hydrate(arr: list[Any]) -> list[dict[str, Any]]:
+                        out = []
+                        for item in arr:
+                            if isinstance(item, dict) and "ratings" in item:
+                                out.append(item)
+                            else:
+                                pid = item["id"] if isinstance(item, dict) else str(item)
+                                row = conn.execute("SELECT * FROM players WHERE id = ?", (pid,)).fetchone()
+                                if row:
+                                    out.append(row_to_player(row, compact=True))
+                        return out
+
+                    h1 = hydrate(p1_xi)
+                    h2 = hydrate(p2_xi)
+                    seed = int(body["seed"]) if body.get("seed") is not None else None
+                    result = run_h2h_match(
+                        p1_name, h1, body.get("p1_captain_id"),
+                        p2_name, h2, body.get("p2_captain_id"),
+                        max_overs=int(body.get("overs", 20)),
+                        seed=seed,
+                        bat_first=int(body["bat_first"]) if body.get("bat_first") in (1, 2) else None,
+                        toss_text=str(body["toss_text"]) if body.get("toss_text") else None,
+                    )
+                    self._send_json(result)
+                    return
+
+            self._send_json({"error": f"Route '{path}' not found"}, 404)
+        except json.JSONDecodeError:
+            self._send_json({"error": "Invalid JSON body"}, 400)
+        except ValueError as e:
+            self._send_json({"error": str(e)}, 400)
+        except Exception as e:
+            self._send_json({"error": str(e)}, 500)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        print(f"[API] {self.address_string()} - {format % args}")
+
+
+def main() -> None:
+    env_port = os.environ.get("PORT")
+    default_host = os.environ.get("HOST", "0.0.0.0" if env_port else "127.0.0.1")
+    default_port = int(env_port) if env_port else 8000
+
+    parser = argparse.ArgumentParser(description="IPLDRAFT · 1v1 XI multiplayer server")
+    parser.add_argument("--host", default=default_host, help=f"Host to bind (default: {default_host})")
+    parser.add_argument("--port", type=int, default=default_port, help=f"Port to bind (default: {default_port})")
+    args = parser.parse_args()
+
+    if not DB_PATH.exists():
+        raise FileNotFoundError(f"{DB_PATH} not found. Run 'python3 build_db.py' first.")
+
+    server = ThreadingHTTPServer((args.host, args.port), IPLHandler)
+    print(f"IPLDRAFT · 1v1 XI running on http://{args.host}:{args.port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
