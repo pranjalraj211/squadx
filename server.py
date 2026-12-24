@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Zero-dependency full-stack multiplayer server for IPLDRAFT · 1v1 XI (2008-2026).
+Zero-dependency full-stack multiplayer server for SquadX · 1v1 XI (2008-2026).
 
 Serves:
   - Static frontend UI from ./public (/, /styles.css, /app.js, ...)
@@ -1690,7 +1690,7 @@ def main() -> None:
     default_host = os.environ.get("HOST", "0.0.0.0" if env_port else "127.0.0.1")
     default_port = int(env_port) if env_port else 8000
 
-    parser = argparse.ArgumentParser(description="IPLDRAFT · 1v1 XI multiplayer server")
+    parser = argparse.ArgumentParser(description="SquadX · 1v1 XI multiplayer server")
     parser.add_argument("--host", default=default_host, help=f"Host to bind (default: {default_host})")
     parser.add_argument("--port", type=int, default=default_port, help=f"Port to bind (default: {default_port})")
     args = parser.parse_args()
@@ -1699,7 +1699,7 @@ def main() -> None:
         raise FileNotFoundError(f"{DB_PATH} not found. Run 'python3 build_db.py' first.")
 
     server = ThreadingHTTPServer((args.host, args.port), IPLHandler)
-    print(f"IPLDRAFT · 1v1 XI running on http://{args.host}:{args.port}")
+    print(f"SquadX · 1v1 XI running on http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
