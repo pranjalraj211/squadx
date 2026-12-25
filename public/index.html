@@ -244,6 +244,16 @@
     <!-- ==================== 1v1 DRAFT VIEW ==================== -->
     <section id="view-draft" class="view">
       <div class="draft-wrap-mp">
+        <!-- Sticky Mobile Draft Mini-Bar (OS / WK / Slots always visible while scrolling on phones) -->
+        <div class="mobile-sticky-bar" id="mobile-sticky-bar" aria-live="polite">
+          <span class="msb-team" id="msb-team">YOU</span>
+          <span class="msb-chip slots" id="msb-slots">0/11</span>
+          <span class="msb-chip os" id="msb-os">&#9992; 0/4</span>
+          <span class="msb-chip wk" id="msb-wk">WK</span>
+          <span class="msb-chip cap" id="msb-cap">C</span>
+          <span class="msb-turn" id="msb-turn">TURN</span>
+        </div>
+
         <div class="versus-bar">
           <div class="vs-side left" id="vs-p1">
             <span class="vs-name" id="vs-p1-name">PLAYER 1</span>
@@ -461,6 +471,7 @@
                 <small id="rds-2-ov">19.2 ov</small>
               </div>
             </div>
+            <div class="res-so-badge hidden" id="res-so-badge"></div>
           </div>
 
           <div class="board-ticker" id="res-ticker">WON BY 5 WICKETS</div>
