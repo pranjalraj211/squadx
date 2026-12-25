@@ -178,6 +178,9 @@ def row_to_player(row: sqlite3.Row, compact: bool = False) -> dict[str, Any]:
         "positions": positions,
         "positions_label": f"{positions[0]}-{positions[-1]}" if len(positions) > 1 else str(positions[0]),
         "is_wicketkeeper": bool(d["is_wicketkeeper"]),
+        "country": d.get("country") or "India",
+        "country_code": d.get("country_code") or "IND",
+        "is_overseas": bool(d.get("is_overseas", 0)),
         "ratings": {
             "batting": d["batting"],
             "power": d["power"],
@@ -310,6 +313,11 @@ def build_filter_clause(params: dict[str, list[str]]) -> tuple[str, list[Any]]:
     if wk and wk.lower() in ("1", "true", "yes"):
         clauses.append("is_wicketkeeper = 1")
 
+    ov = first("is_overseas")
+    if ov is not None:
+        clauses.append("is_overseas = ?")
+        args.append(1 if ov.lower() in ("1", "true", "yes") else 0)
+
     for col in ("batting", "power", "bowling", "overall", "matches"):
         val = first(f"min_{col}")
         if val is not None:
@@ -335,6 +343,7 @@ def spin_squad(
     min_season: int | None = None,
     max_season: int | None = None,
     need_wk: bool = False,
+    need_indian: bool = False,
     seed: int | None = None,
 ) -> dict[str, Any]:
     rng = random.Random(seed) if seed is not None else random.SystemRandom()
@@ -362,6 +371,7 @@ def spin_squad(
 
     if need_wk:
         ph = ",".join("?" for _ in exclude_ids) or "''"
+        ind_cond = "AND p.is_overseas = 0" if need_indian else ""
         wk_squads = {
             (r["teams"], int(r["season"]))
             for r in conn.execute(
@@ -370,6 +380,7 @@ def spin_squad(
                 FROM player_seasons ps
                 JOIN players p ON p.id = ps.player_id
                 WHERE p.is_wicketkeeper = 1
+                  {ind_cond}
                   AND INSTR(ps.teams, ',') = 0
                   AND p.id NOT IN ({ph})
                 """,
@@ -379,6 +390,25 @@ def spin_squad(
         wk_filtered = [c for c in candidates if c in wk_squads]
         if wk_filtered:
             candidates = wk_filtered
+    elif need_indian:
+        ph = ",".join("?" for _ in exclude_ids) or "''"
+        ind_squads = {
+            (r["teams"], int(r["season"]))
+            for r in conn.execute(
+                f"""
+                SELECT DISTINCT ps.teams, ps.season
+                FROM player_seasons ps
+                JOIN players p ON p.id = ps.player_id
+                WHERE p.is_overseas = 0
+                  AND INSTR(ps.teams, ',') = 0
+                  AND p.id NOT IN ({ph})
+                """,
+                list(exclude_ids),
+            ).fetchall()
+        }
+        ind_filtered = [c for c in candidates if c in ind_squads]
+        if ind_filtered:
+            candidates = ind_filtered
 
     weights = [1.5 if IPL_CHAMPIONS.get(s) == t else 1.0 for t, s in candidates]
     team_name, season = rng.choices(candidates, weights=weights, k=1)[0]
@@ -416,10 +446,14 @@ def spin_squad(
         p["already_drafted"] = r["id"] in exclude_ids
         available.append(p)
 
-    wk_in = [p for p in available if p["is_wicketkeeper"] and not p["already_drafted"]]
+    wk_in = [p for p in available if p["is_wicketkeeper"] and not p["already_drafted"] and (not need_indian or not p["is_overseas"])]
     picked = available[:18]
-    if wk_in and not any(p["is_wicketkeeper"] and not p["already_drafted"] for p in picked):
+    if wk_in and not any(p["is_wicketkeeper"] and not p["already_drafted"] and (not need_indian or not p["is_overseas"]) for p in picked):
         picked[-1] = wk_in[0]
+    elif need_indian and not any(not p["is_overseas"] and not p["already_drafted"] for p in picked):
+        ind_in = [p for p in available if not p["is_overseas"] and not p["already_drafted"]]
+        if ind_in:
+            picked[-1] = ind_in[0]
 
     return {
         "squad_key": f"{team_name}|{season}",
@@ -730,6 +764,7 @@ def team_rating_summary(xi: list[dict[str, Any]], bowlers: list[dict[str, Any]],
     # Real cricket team-balance pillars (0-100 scale)
     has_wk = any(p.get("is_wicketkeeper") for p in xi)
     has_cap = bool(captain_id and any(p["id"] == captain_id for p in xi))
+    overseas_count = sum(1 for p in xi if p.get("is_overseas"))
     genuine_bowlers = sum(1 for p in xi if p["ratings"]["bowling"] >= 62)
     genuine_batters = sum(1 for p in xi if max(p["ratings"]["batting"], p["ratings"]["power"]) >= 65)
     ar_count = sum(1 for p in xi if p["role"] == "All-Rounder" or (p["ratings"]["bowling"] >= 58 and max(p["ratings"]["batting"], p["ratings"]["power"]) >= 62))
@@ -756,6 +791,7 @@ def team_rating_summary(xi: list[dict[str, Any]], bowlers: list[dict[str, Any]],
         "balance_score": balance_score,
         "has_wk": has_wk,
         "has_cap": has_cap,
+        "overseas_count": overseas_count,
         "genuine_bowlers": genuine_bowlers,
         "genuine_batters": genuine_batters,
         "all_rounders": ar_count,
@@ -968,6 +1004,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
             "is_bot": p1["is_bot"],
             "slots": p1["slots"],
             "filled": sum(1 for x in p1["slots"] if x is not None),
+            "overseas_count": sum(1 for x in p1["slots"] if x and x.get("is_overseas")),
             "has_wk": any(x and x.get("is_wicketkeeper") for x in p1["slots"]),
             "captain_id": p1["captain_id"],
             "rerolls_left": p1["rerolls_left"],
@@ -978,6 +1015,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
                 "is_bot": p2["is_bot"],
                 "slots": p2["slots"],
                 "filled": sum(1 for x in p2["slots"] if x is not None),
+                "overseas_count": sum(1 for x in p2["slots"] if x and x.get("is_overseas")),
                 "has_wk": any(x and x.get("is_wicketkeeper") for x in p2["slots"]),
                 "captain_id": p2["captain_id"],
                 "rerolls_left": p2["rerolls_left"],
@@ -1040,12 +1078,17 @@ def bot_take_turn(conn: sqlite3.Connection, room: dict[str, Any]) -> None:
         return
 
     has_wk = any(x and x.get("is_wicketkeeper") for x in bot["slots"])
+    os_count = sum(1 for x in bot["slots"] if x and x.get("is_overseas"))
     need_wk = (not has_wk) and len(empty_slots) <= 3
+    need_indian = os_count >= 4
     ex_ids = room_drafted_ids(room)
-    squad = spin_squad(conn, ex_ids, set(room["used_squads"]), need_wk=need_wk)
+    squad = spin_squad(conn, ex_ids, set(room["used_squads"]), need_wk=need_wk, need_indian=need_indian)
     room["used_squads"].append(squad["squad_key"])
 
-    candidates = [p for p in squad["players"] if not p.get("already_drafted")]
+    candidates = [
+        p for p in squad["players"]
+        if not p.get("already_drafted") and (not need_indian or not p.get("is_overseas"))
+    ]
     if not candidates:
         return
 
@@ -1196,8 +1239,9 @@ class IPLHandler(BaseHTTPRequestHandler):
                     ex_ids = {x.strip() for x in params.get("exclude_ids", [""])[0].split(",") if x.strip()}
                     ex_sq = {x.strip() for x in params.get("exclude_squads", [""])[0].split(",") if x.strip()}
                     need_wk = params.get("need_wk", ["false"])[0].lower() in ("1", "true", "yes")
+                    need_ind = params.get("need_indian", ["false"])[0].lower() in ("1", "true", "yes")
                     seed = int(params["seed"][0]) if params.get("seed") else None
-                    self._send_json(spin_squad(conn, ex_ids, ex_sq, need_wk=need_wk, seed=seed))
+                    self._send_json(spin_squad(conn, ex_ids, ex_sq, need_wk=need_wk, need_indian=need_ind, seed=seed))
                     return
 
                 if path == "/api/teams":
@@ -1561,7 +1605,8 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 return
                             empty_cnt = sum(1 for x in me["slots"] if x is None)
                             has_wk = any(x and x.get("is_wicketkeeper") for x in me["slots"])
-                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3))
+                            os_cnt = sum(1 for x in me["slots"] if x and x.get("is_overseas"))
+                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3), need_indian=(os_cnt >= 4))
                             room["used_squads"].append(sq["squad_key"])
                             room["current_squad"] = sq
                             room["updated_at"] = time.time()
@@ -1575,7 +1620,8 @@ class IPLHandler(BaseHTTPRequestHandler):
                             me["rerolls_left"] -= 1
                             empty_cnt = sum(1 for x in me["slots"] if x is None)
                             has_wk = any(x and x.get("is_wicketkeeper") for x in me["slots"])
-                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3))
+                            os_cnt = sum(1 for x in me["slots"] if x and x.get("is_overseas"))
+                            sq = spin_squad(conn, room_drafted_ids(room), set(room["used_squads"]), need_wk=(not has_wk and empty_cnt <= 3), need_indian=(os_cnt >= 4))
                             room["used_squads"].append(sq["squad_key"])
                             room["current_squad"] = sq
                             room["updated_at"] = time.time()
@@ -1600,11 +1646,20 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 self._send_json({"error": "Player already drafted"}, 400)
                                 return
 
-                            # Enforce mandatory Wicketkeeper (WK) on the final slot if one is available
+                            # Enforce authentic IPL limit: MAX 4 overseas (foreign) players per XI
+                            os_before = sum(1 for x in me["slots"] if x and x.get("is_overseas"))
+                            if picked.get("is_overseas") and os_before >= 4:
+                                self._send_json({"error": "Overseas limit reached! Max 4 foreign players allowed per XI."}, 400)
+                                return
+
+                            # Enforce mandatory Wicketkeeper (WK) on the final slot if an eligible one is available
                             empty_before = sum(1 for x in me["slots"] if x is None)
                             has_wk_before = any(x and x.get("is_wicketkeeper") for x in me["slots"])
                             sq_has_wk = any(
-                                p.get("is_wicketkeeper") and not p.get("already_drafted") and p["id"] not in room_drafted_ids(room)
+                                p.get("is_wicketkeeper")
+                                and not p.get("already_drafted")
+                                and p["id"] not in room_drafted_ids(room)
+                                and (not p.get("is_overseas") or os_before < 4)
                                 for p in sq["players"]
                             )
                             if empty_before == 1 and not has_wk_before and sq_has_wk and not picked.get("is_wicketkeeper"):
