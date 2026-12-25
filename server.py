@@ -550,9 +550,14 @@ def simulate_innings(
     rng: random.Random,
     target: int | None = None,
     max_overs: int = 20,
+    max_wkts_override: int | None = None,
+    is_super_over: bool = False,
 ) -> dict[str, Any]:
     captain_bonus = 2.0 if captain_id and any(p["id"] == captain_id for p in lineup) else 0.0
-    max_wkts = min(10, len(lineup) - 1) if len(lineup) > 1 else 1
+    if max_wkts_override is not None:
+        max_wkts = max(1, min(max_wkts_override, len(lineup)))
+    else:
+        max_wkts = min(10, len(lineup) - 1) if len(lineup) > 1 else 1
     score = 0
     wickets = 0
     legal_balls = 0
@@ -618,14 +623,19 @@ def simulate_innings(
             if wickets >= max_wkts or (target is not None and score >= target):
                 break
             striker = lineup[striker_idx]
-            if target is not None:
+            if is_super_over:
+                aggression = 1.34 if target is not None else 1.28
+                eff_over = 19
+            elif target is not None:
                 balls_left = max_overs * 6 - legal_balls
                 req_rr = ((target - score) / (balls_left / 6.0)) if balls_left > 0 else 18.0
                 aggression = max(0.84, min(1.38, req_rr / 9.8))
+                eff_over = over_num
             else:
                 aggression = 1.04 if over_num >= 16 else (1.02 if over_num < 6 else 0.96)
+                eff_over = over_num
 
-            runs, is_wkt, dismissal = simulate_ball(striker, bowler, over_num, rng, aggression, captain_bonus)
+            runs, is_wkt, dismissal = simulate_ball(striker, bowler, eff_over, rng, aggression, captain_bonus)
             legal_balls += 1
             ov_now = f"{legal_balls // 6}.{legal_balls % 6}"
             bs = bat_card[striker["id"]]
@@ -875,6 +885,7 @@ def run_h2h_match(
 
     # Strict WK forfeit override if only ONE side fulfilled the mandatory WK rule
     wk_reason = None
+    super_over = None
     if p1_summary["has_wk"] and not p2_summary["has_wk"]:
         winner_slot = 1
         winner_name = p1_name
@@ -901,19 +912,69 @@ def run_h2h_match(
         diff = inn1["score"] - inn2["score"]
         margin_text = f"{winner_name.upper()} WON BY {diff} RUN{'S' if diff != 1 else ''}"
     else:
-        # Tie-breaker: higher Team Balance Score wins!
-        if p1_summary["balance_score"] > p2_summary["balance_score"]:
-            winner_slot = 1
-            winner_name = p1_name
-            margin_text = f"SCORES TIED — {p1_name.upper()} WON ON TEAM BALANCE ({p1_summary['balance_score']} vs {p2_summary['balance_score']})"
-        elif p2_summary["balance_score"] > p1_summary["balance_score"]:
-            winner_slot = 2
-            winner_name = p2_name
-            margin_text = f"SCORES TIED — {p2_name.upper()} WON ON TEAM BALANCE ({p2_summary['balance_score']} vs {p1_summary['balance_score']})"
+        # Authentic IPL Tie-Breaker: Live 1-Over Super Over (max 2 wickets, chasing team bats first!)
+        def top3_batters(xi: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return sorted(xi, key=lambda p: (-(p["ratings"]["power"] * 0.55 + p["ratings"]["batting"] * 0.45), -p["matches"]))[: min(3, len(xi))]
+
+        def best_bowler(xi: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return sorted(xi, key=lambda p: (-p["ratings"]["bowling"], -p["matches"]))[:1]
+
+        so_first = bat_second
+        so_second = bat_first
+        if so_first == 1:
+            so_inn1 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True)
+            so_inn2 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True)
         else:
-            winner_slot = 0
-            winner_name = "TIE"
-            margin_text = "MATCH & BALANCE TIED — SUPER OVER!"
+            so_inn1 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True)
+            so_inn2 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True)
+
+        if so_inn2["score"] > so_inn1["score"]:
+            winner_slot = so_second
+            winner_name = p1_name if winner_slot == 1 else p2_name
+            w_left = max(1, 2 - so_inn2["wickets"])
+            b_left = so_inn2["balls_remaining"]
+            margin_text = (
+                f"SUPER OVER! {winner_name.upper()} WON BY {w_left} WICKET{'S' if w_left != 1 else ''}"
+                f" ({b_left} BALL{'S' if b_left != 1 else ''} LEFT)"
+            )
+        elif so_inn1["score"] > so_inn2["score"]:
+            winner_slot = so_first
+            winner_name = p1_name if winner_slot == 1 else p2_name
+            diff = so_inn1["score"] - so_inn2["score"]
+            margin_text = f"SUPER OVER! {winner_name.upper()} WON BY {diff} RUN{'S' if diff != 1 else ''}"
+        else:
+            # Super Over also tied -> boundary count (match + super over), then Team Balance!
+            p1_inn_main = inn1 if bat_first == 1 else inn2
+            p2_inn_main = inn1 if bat_first == 2 else inn2
+            p1_so = so_inn1 if so_first == 1 else so_inn2
+            p2_so = so_inn1 if so_first == 2 else so_inn2
+            p1_b = p1_inn_main["fours"] + p1_inn_main["sixes"] + p1_so["fours"] + p1_so["sixes"]
+            p2_b = p2_inn_main["fours"] + p2_inn_main["sixes"] + p2_so["fours"] + p2_so["sixes"]
+            if p1_b > p2_b:
+                winner_slot = 1
+                winner_name = p1_name
+                margin_text = f"SUPER OVER TIED — {p1_name.upper()} WON ON BOUNDARIES ({p1_b} vs {p2_b})"
+            elif p2_b > p1_b:
+                winner_slot = 2
+                winner_name = p2_name
+                margin_text = f"SUPER OVER TIED — {p2_name.upper()} WON ON BOUNDARIES ({p2_b} vs {p1_b})"
+            elif p1_summary["balance_score"] >= p2_summary["balance_score"]:
+                winner_slot = 1
+                winner_name = p1_name
+                margin_text = f"SUPER OVER TIED — {p1_name.upper()} WON ON TEAM BALANCE ({p1_summary['balance_score']} vs {p2_summary['balance_score']})"
+            else:
+                winner_slot = 2
+                winner_name = p2_name
+                margin_text = f"SUPER OVER TIED — {p2_name.upper()} WON ON TEAM BALANCE ({p2_summary['balance_score']} vs {p1_summary['balance_score']})"
+
+        super_over = {
+            "bat_first": so_first,
+            "innings1": so_inn1,
+            "innings2": so_inn2,
+            "winner_slot": winner_slot,
+            "winner_name": winner_name,
+            "result_text": margin_text,
+        }
 
     # Player of the Match (impact points across batting & bowling)
     impacts = []
@@ -951,6 +1012,7 @@ def run_h2h_match(
         "bat_first": bat_first,
         "innings1": inn1,
         "innings2": inn2,
+        "super_over": super_over,
     }
 
 
