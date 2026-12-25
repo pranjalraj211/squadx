@@ -3,4 +3,11 @@ __pycache__/
 .DS_Store
 data/ipl_json.zip
 data/people.csv
+data/sma_male_json.zip
+data/t20s_male_json.zip
+data/india_male_json.zip
+data/odis_male_json.zip
+data/afg_male_json.zip
+
+
 
