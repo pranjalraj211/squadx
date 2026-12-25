@@ -764,7 +764,7 @@ function renderSquadPanel(sq, r, isMyTurn) {
   $("#sq-color-bar").style.background = sq.team_color;
   $("#sq-team").innerHTML = `${sq.team.toUpperCase()} ${sq.is_champion ? '<span title="IPL Champion">&#127942;</span>' : ""}`;
   $("#sq-sub").textContent = isMyTurn
-    ? `${activeSide.name}: pick ANY player into ANY empty slot (1–11) · cyan = ideal spot`
+    ? `${activeSide.name}: pick ANY player into ANY empty slot (1–11) · gold = ideal spot`
     : `${activeSide.name} is picking from this squad...`;
   $("#sq-year").textContent = sq.season;
   $("#sq-year").classList.toggle("champ", sq.is_champion);
@@ -786,7 +786,7 @@ function renderSquadPanel(sq, r, isMyTurn) {
 
       const bottomHtml = isSelecting
         ? `<div class="pc-slot-picker">
-            <span class="slot-pick-hint">Pick any batting # (cyan = ideal)</span>
+            <span class="slot-pick-hint">Pick any batting # (gold = ideal)</span>
             ${emptySlots
               .map((s) => `<button class="slot-pick-btn ${idealSet.has(s) ? "ideal" : "alt"}" data-place="${p.id}" data-slot="${s}" title="${idealSet.has(s) ? "Recommended position" : "Custom position"}">${s}</button>`)
               .join("")}
@@ -1435,7 +1435,7 @@ function showResult(m) {
 }
 
 function launchConfetti() {
-  const colors = ["#00E5FF", "#FF3B5C", "#FFB800", "#38BDF8", "#F1F5F9"];
+  const colors = ["#E9B949", "#F8D888", "#34D399", "#EFE9D6", "#E04652"];
   for (let i = 0; i < 36; i++) {
     const p = document.createElement("div");
     p.className = "confetti-piece";
@@ -1593,7 +1593,7 @@ function renderFieldXI(r) {
       return `<div class="oval-player" style="left:${x}%;top:${y}%"><div class="op-dot empty">${i + 1}</div><span class="op-tag">Empty</span></div>`;
     }
     const lastWord = p.name.split(" ").pop();
-    const borderCol = p.squad_team_color || p.team_color || "#00E5FF";
+    const borderCol = p.squad_team_color || p.team_color || "#E9B949";
     return `<button class="oval-player" data-field-pid="${p.id}" style="left:${x}%;top:${y}%" title="Click to view ${p.name} career stats">
       <div class="op-dot" style="border-color:${borderCol}">${roleIcon(p.role_badge, p.is_wicketkeeper)}</div>
       <span class="op-tag">${lastWord} ${p.ratings.overall}</span>
@@ -1622,20 +1622,20 @@ function renderManhattanSvg(selector, overs) {
   const maxR = Math.max(16, ...overs.map((o) => o.runs));
   const slotW = w / 20;
   const barW = slotW - 4;
-  let content = `<line x1="0" y1="${h - 14}" x2="${w}" y2="${h - 14}" stroke="rgba(0,229,255,0.22)" stroke-width="1"/>`;
+  let content = `<line x1="0" y1="${h - 14}" x2="${w}" y2="${h - 14}" stroke="rgba(233,185,73,0.28)" stroke-width="1"/>`;
   overs.forEach((ov, i) => {
     const x = i * slotW + 2;
     const barH = Math.max(3, (ov.runs / maxR) * (h - 32));
     const y = h - 14 - barH;
-    const fill = ov.runs >= 16 ? "#FFB800" : ov.runs >= 10 ? "#00E5FF" : "#38BDF8";
+    const fill = ov.runs >= 16 ? "#F8D888" : ov.runs >= 10 ? "#E9B949" : "#34D399";
     content += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="2" fill="${fill}"><title>Over ${ov.over}: ${ov.runs} runs, ${ov.wickets} wkt (${ov.bowler})</title></rect>`;
     if (ov.wickets > 0) {
       for (let k = 0; k < ov.wickets; k++) {
-        content += `<circle cx="${(x + barW / 2).toFixed(1)}" cy="${Math.max(5, y - 6 - k * 8).toFixed(1)}" r="3.2" fill="#FF3B5C" stroke="#050914" stroke-width="1"/>`;
+        content += `<circle cx="${(x + barW / 2).toFixed(1)}" cy="${Math.max(5, y - 6 - k * 8).toFixed(1)}" r="3.2" fill="#E04652" stroke="#050A07" stroke-width="1"/>`;
       }
     }
     if ((i + 1) % 5 === 0 || i === 0) {
-      content += `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 3}" text-anchor="middle" fill="#94A3B8" font-size="8" font-family="Inter,sans-serif">${ov.over}</text>`;
+      content += `<text x="${(x + barW / 2).toFixed(1)}" y="${h - 3}" text-anchor="middle" fill="#8FAE96" font-size="8" font-family="Inter,sans-serif">${ov.over}</text>`;
     }
   });
   svg.innerHTML = content;
