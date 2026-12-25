@@ -607,8 +607,15 @@ function renderDraftFromRoom(r) {
 function renderSingleXi(num, pdata) {
   const canEditCap = state.mode === "local" || state.myNum === num;
   const hasWk = pdata.slots.some((p) => p && p.is_wicketkeeper);
+  const osCount = pdata.slots.filter((p) => p && p.is_overseas).length;
   $(`#wk-${num}`).classList.toggle("done", hasWk);
   $(`#cap-${num}`).classList.toggle("done", Boolean(pdata.captain_id));
+  const osEl = $(`#os-${num}`);
+  if (osEl) {
+    osEl.textContent = `✈ ${osCount}/4`;
+    osEl.classList.toggle("full", osCount >= 4);
+    osEl.title = `${osCount} of max 4 overseas (foreign) players`;
+  }
 
   $(`#slots-board-${num}`).innerHTML = pdata.slots
     .map((p, i) => {
@@ -623,10 +630,11 @@ function renderSingleXi(num, pdata) {
           <span class="slot-num">${i + 1}</span>
           <div class="slot-player-info">
             <span class="slot-name">${p.name}</span>
-            <span class="slot-meta">${p.squad_team_code || p.team_code} ${p.squad_season || p.last_season}</span>
+            <span class="slot-meta">${p.squad_team_code || p.team_code} ${p.squad_season || p.last_season}${p.is_overseas ? ` · ✈ ${p.country_code || "OS"}` : ""}</span>
           </div>
         </div>
         <div class="slot-right">
+          ${p.is_overseas ? `<span class="badge OS" title="Overseas (${p.country || p.country_code})">✈</span>` : ""}
           <span class="badge ${p.role_badge}">${p.role_badge}</span>
           ${p.is_wicketkeeper ? '<span class="badge WK">WK</span>' : ""}
           <button class="cap-btn ${isCap ? "active" : ""}" data-cap-side="${num}" data-cap-id="${p.id}" ${canEditCap ? "" : "disabled"}>C</button>
@@ -698,13 +706,16 @@ function renderSquadPanel(sq, r, isMyTurn) {
   $("#btn-reroll").disabled = !isMyTurn || activeSide.rerolls_left <= 0;
 
   const selecting = isMyTurn ? state.selectedPlayerId : null;
+  const osCountNow = activeSide.slots.filter((x) => x && x.is_overseas).length;
+  const osFull = osCountNow >= 4;
 
   $("#squad-grid").innerHTML = sq.players
     .map((p) => {
       const taken = p.already_drafted || draftedIds.has(p.id);
+      const osBlocked = !taken && osFull && Boolean(p.is_overseas);
       const emptySlots = getEmptySlots(activeSide.slots);
       const idealSet = getIdealSlotSet(p);
-      const disabled = !isMyTurn || taken || emptySlots.length === 0 || (selecting && selecting !== p.id);
+      const disabled = !isMyTurn || taken || osBlocked || emptySlots.length === 0 || (selecting && selecting !== p.id);
       const isSelecting = selecting === p.id;
 
       const bottomHtml = isSelecting
@@ -721,17 +732,18 @@ function renderSquadPanel(sq, r, isMyTurn) {
             <div class="pc-stat"><span>BWL</span><strong class="${ratingTierClass(p.ratings.bowling)}">${p.ratings.bowling}</strong></div>
           </div>`;
 
-      const isLegendary = !taken && p.ratings.overall >= 90;
+      const isLegendary = !taken && !osBlocked && p.ratings.overall >= 90;
       return `
       <div class="p-card ${isLegendary ? "legendary" : ""} ${disabled ? "disabled" : ""} ${isSelecting ? "selecting" : ""}" data-pid="${p.id}">
         <div class="pc-top">
           <div>
             <div class="pc-name"><span class="role-ico">${roleIcon(p.role_badge, p.is_wicketkeeper)}</span>${p.name}</div>
-            <div class="pc-pos">Ideal ${p.positions_label} &middot; ${p.season_stats.runs}r/${p.season_stats.wickets}w</div>
+            <div class="pc-pos">Ideal ${p.positions_label} &middot; ${p.is_overseas ? `✈ ${p.country_code || "OS"}` : "IND"} &middot; ${p.season_stats.runs}r/${p.season_stats.wickets}w</div>
           </div>
           <div class="pc-badges">
-            ${taken ? '<span class="badge TAKEN">TAKEN</span>' : `<span class="badge ${p.role_badge}">${p.role_badge}</span>`}
-            ${p.is_wicketkeeper && !taken ? '<span class="badge WK">WK</span>' : ""}
+            ${taken ? '<span class="badge TAKEN">TAKEN</span>' : osBlocked ? '<span class="badge MAXOS">MAX 4 OS</span>' : `<span class="badge ${p.role_badge}">${p.role_badge}</span>`}
+            ${p.is_overseas && !taken && !osBlocked ? `<span class="badge OS" title="Overseas player">✈</span>` : ""}
+            ${p.is_wicketkeeper && !taken && !osBlocked ? '<span class="badge WK">WK</span>' : ""}
             <button class="pc-info-btn" data-info-pid="${p.id}" title="View Career Stats">i</button>
           </div>
         </div>
@@ -817,11 +829,13 @@ async function localSpinSquad() {
   const active = r[`p${r.turn}`];
   const emptyCnt = active.slots.filter((x) => !x).length;
   const hasWk = active.slots.some((x) => x && x.is_wicketkeeper);
+  const osCnt = active.slots.filter((x) => x && x.is_overseas).length;
   const needWk = !hasWk && emptyCnt <= 3;
+  const needIndian = osCnt >= 4;
   const drafted = Array.from(getAllDraftedIds(r));
 
   const res = await fetch(
-    `/api/spin-squad?need_wk=${needWk}&exclude_ids=${drafted.join(",")}&exclude_squads=${Array.from(r.usedSquadKeys).join(",")}`
+    `/api/spin-squad?need_wk=${needWk}&need_indian=${needIndian}&exclude_ids=${drafted.join(",")}&exclude_squads=${Array.from(r.usedSquadKeys).join(",")}`
   );
   const sq = await res.json();
   r.usedSquadKeys.add(sq.squad_key);
@@ -836,9 +850,14 @@ async function handlePickPlayer(pid, slot, sq) {
   const activeSide = activeRoom[`p${activeRoom.turn}`];
   const draftedNow = getAllDraftedIds(activeRoom);
   const emptyBefore = activeSide.slots.filter((x) => !x).length;
+  const osBefore = activeSide.slots.filter((x) => x && x.is_overseas).length;
   const hasWkBefore = activeSide.slots.some((x) => x && x.is_wicketkeeper);
   const pickedLocal = sq.players.find((p) => p.id === pid);
-  const sqHasWk = sq.players.some((p) => p.is_wicketkeeper && !p.already_drafted && !draftedNow.has(p.id));
+  if (pickedLocal && pickedLocal.is_overseas && osBefore >= 4) {
+    showToast("✈ Max 4 overseas (foreign) players allowed per XI!");
+    return;
+  }
+  const sqHasWk = sq.players.some((p) => p.is_wicketkeeper && !p.already_drafted && !draftedNow.has(p.id) && (!p.is_overseas || osBefore < 4));
   if (emptyBefore === 1 && !hasWkBefore && sqHasWk && pickedLocal && !pickedLocal.is_wicketkeeper) {
     showToast("🧤 You MUST pick a Wicketkeeper (WK) for your final slot!");
     return;
@@ -894,43 +913,63 @@ async function localAutoFillBoth() {
   const needTotal = r.p1.slots.filter((x) => !x).length + r.p2.slots.filter((x) => !x).length;
   if (!needTotal) return;
 
-  const res = await fetch(`/api/random?count=${needTotal + 6}&min_matches=15&exclude=${Array.from(used).join(",")}`);
+  const res = await fetch(`/api/random?count=${needTotal + 16}&min_matches=12&exclude=${Array.from(used).join(",")}`);
   const data = await res.json();
   const pool = data.players || [];
 
-  const ensureWkInSide = async (side) => {
-    if (side.slots.some((x) => x && x.is_wicketkeeper)) return;
-    const wkIdxInPool = pool.findIndex((p) => p.is_wicketkeeper && !used.has(p.id));
-    let wk = wkIdxInPool >= 0 ? pool.splice(wkIdxInPool, 1)[0] : null;
-    if (!wk) {
-      const wr = await fetch(`/api/random?count=1&is_wicketkeeper=true&min_matches=10&exclude=${Array.from(used).join(",")}`);
-      const wd = await wr.json();
-      wk = wd.players?.[0] || null;
-    }
-    if (wk) {
-      const emptyIdx = side.slots.findIndex((x) => !x);
-      if (emptyIdx >= 0) {
+  const fillSideWithLimits = async (side) => {
+    const empties = side.slots.map((x, i) => (x ? -1 : i)).filter((i) => i >= 0);
+    if (!empties.length) return;
+    let osNow = side.slots.filter((x) => x && x.is_overseas).length;
+    let hasWk = side.slots.some((x) => x && x.is_wicketkeeper);
+    const chosen = [];
+
+    if (!hasWk) {
+      const wi = pool.findIndex((p) => p.is_wicketkeeper && !used.has(p.id) && (!p.is_overseas || osNow < 4));
+      let wk = wi >= 0 ? pool.splice(wi, 1)[0] : null;
+      if (!wk) {
+        const wr = await fetch(`/api/random?count=1&is_wicketkeeper=true&is_overseas=false&min_matches=10&exclude=${Array.from(used).join(",")}`);
+        const wd = await wr.json();
+        wk = wd.players?.[0] || null;
+      }
+      if (wk) {
         used.add(wk.id);
-        side.slots[emptyIdx] = { ...wk, squad_team_code: wk.team_code, squad_team_color: wk.team_color, squad_season: wk.last_season };
+        if (wk.is_overseas) osNow += 1;
+        hasWk = true;
+        chosen.push(wk);
       }
     }
-  };
-  await ensureWkInSide(r.p1);
-  await ensureWkInSide(r.p2);
 
-  const fillSide = (side) => {
-    const empties = side.slots.map((x, i) => (x ? -1 : i)).filter((i) => i >= 0);
-    const take = pool.splice(0, empties.length).sort((a, b) => {
-      return (Math.max(b.ratings.batting, b.ratings.power) - b.ratings.bowling * 0.4) - (Math.max(a.ratings.batting, a.ratings.power) - a.ratings.bowling * 0.4);
-    });
+    // Fill remaining obeying max 4 overseas players!
+    for (let i = 0; i < pool.length && chosen.length < empties.length; i++) {
+      const cand = pool[i];
+      if (used.has(cand.id)) continue;
+      if (cand.is_overseas && osNow >= 4) continue;
+      used.add(cand.id);
+      if (cand.is_overseas) osNow += 1;
+      chosen.push(cand);
+    }
+
+    // If pool ran short of Indian players, fetch Indian backups directly
+    if (chosen.length < empties.length) {
+      const ir = await fetch(`/api/random?count=${empties.length - chosen.length}&is_overseas=false&min_matches=10&exclude=${Array.from(used).join(",")}`);
+      const idata = await ir.json();
+      for (const cand of (idata.players || [])) {
+        if (chosen.length >= empties.length) break;
+        used.add(cand.id);
+        chosen.push(cand);
+      }
+    }
+
+    chosen.sort((a, b) => (Math.max(b.ratings.batting, b.ratings.power) - b.ratings.bowling * 0.4) - (Math.max(a.ratings.batting, a.ratings.power) - a.ratings.bowling * 0.4));
     empties.forEach((slotIdx, idx) => {
-      if (!take[idx]) return;
-      side.slots[slotIdx] = { ...take[idx], squad_team_code: take[idx].team_code, squad_team_color: take[idx].team_color, squad_season: take[idx].last_season };
+      if (!chosen[idx]) return;
+      side.slots[slotIdx] = { ...chosen[idx], squad_team_code: chosen[idx].team_code, squad_team_color: chosen[idx].team_color, squad_season: chosen[idx].last_season };
     });
     if (!side.captain_id && side.slots[0]) side.captain_id = side.slots[0].id;
   };
-  fillSide(r.p1);
-  fillSide(r.p2);
+  await fillSideWithLimits(r.p1);
+  await fillSideWithLimits(r.p2);
   startLocalToss();
 }
 
@@ -1260,8 +1299,8 @@ function showResult(m) {
     })
     .join("") +
     `<div class="balance-tags">
-      <span class="bt-pill ${r1.has_wk ? "ok" : "warn"}">${m.p1_name}: ${r1.has_wk ? "WK ✓" : "NO WK ✕"} &middot; ${r1.genuine_bowlers ?? 5} BWL</span>
-      <span class="bt-pill ${r2.has_wk ? "ok" : "warn"}">${m.p2_name}: ${r2.has_wk ? "WK ✓" : "NO WK ✕"} &middot; ${r2.genuine_bowlers ?? 5} BWL</span>
+      <span class="bt-pill ${r1.has_wk ? "ok" : "warn"}">${m.p1_name}: ${r1.has_wk ? "WK ✓" : "NO WK ✕"} &middot; ✈ ${r1.overseas_count ?? 0}/4 &middot; ${r1.genuine_bowlers ?? 5} BWL</span>
+      <span class="bt-pill ${r2.has_wk ? "ok" : "warn"}">${m.p2_name}: ${r2.has_wk ? "WK ✓" : "NO WK ✕"} &middot; ✈ ${r2.overseas_count ?? 0}/4 &middot; ${r2.genuine_bowlers ?? 5} BWL</span>
     </div>`;
 
   $("#tab-inn-1").textContent = `1ST: ${m.innings1.batting_team}`;
@@ -1485,8 +1524,8 @@ async function openPlayerProfile(pid) {
     const w = p.bowling_stats;
     const seasons = (p.season_breakdown || []).slice(-6).reverse();
     openModal(
-      `${roleIcon(p.role_badge, p.is_wicketkeeper)} ${p.name} · ${p.team_code}`,
-      `<p style="color:var(--soft);font-size:12.5px;margin-bottom:8px">${p.role} &middot; ${p.matches} IPL matches (${p.first_season}&ndash;${p.last_season}) &middot; ${p.player_of_match} POTM</p>
+      `${roleIcon(p.role_badge, p.is_wicketkeeper)} ${p.name} · ${p.is_overseas ? `✈ ${p.country_code}` : "IND"} · ${p.team_code}`,
+      `<p style="color:var(--soft);font-size:12.5px;margin-bottom:8px">${p.country || "India"} ${p.is_overseas ? "(Overseas)" : "(Indian)"} &middot; ${p.role} &middot; ${p.matches} IPL matches (${p.first_season}&ndash;${p.last_season}) &middot; ${p.player_of_match} POTM</p>
        <div class="prof-grid">
          <div class="prof-stat"><span>BATTING</span><strong class="${ratingTierClass(p.ratings.batting)}">${p.ratings.batting}</strong></div>
          <div class="prof-stat"><span>POWER</span><strong class="${ratingTierClass(p.ratings.power)}">${p.ratings.power}</strong></div>
