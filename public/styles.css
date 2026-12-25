@@ -801,11 +801,26 @@ main { position: relative; z-index: 5; }
 .sim-commentary { font-size: 12.5px; font-weight: 600; color: var(--cyan); background: rgba(5,13,8,0.62); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; margin-bottom: 12px; }
 .sim-progress-track { height: 8px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; }
 .sim-progress-fill { height: 100%; background: linear-gradient(90deg, #34d399, #e9b949); transition: width 0.2s ease; }
+.innings-break-banner {
+  margin-top: 12px; padding: 10px 14px; border-radius: 12px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: left;
+  background: linear-gradient(90deg, rgba(233,185,73,0.22), rgba(43,102,80,0.45));
+  border: 1.5px solid var(--cyan); animation: impactPop 0.35s ease;
+}
+.ib-left strong { display: block; font-family: var(--font-display); font-size: 13px; letter-spacing: 0.1em; color: var(--cyan-soft); }
+.ib-left span { font-size: 12px; color: var(--text); font-weight: 600; }
+.ib-timer {
+  width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--cyan); color: #07150c; font-family: var(--font-num); font-size: 28px; line-height: 1;
+  box-shadow: 0 0 20px rgba(233,185,73,0.45);
+}
 .over-balls-strip { display: flex; justify-content: center; gap: 7px; margin-top: 12px; min-height: 28px; }
 .ball-chip {
   width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
   font-family: var(--font-num); font-size: 16px; background: rgba(255,255,255,0.08); color: var(--text);
 }
+.ball-chip.latest { transform: scale(1.12); box-shadow: 0 0 12px rgba(233,185,73,0.45); }
 .ball-chip.four { background: var(--cyan); color: #07150c; }
 .ball-chip.six { background: var(--amber); color: #06100a; }
 .ball-chip.wkt { background: var(--crimson); color: #fff; }
