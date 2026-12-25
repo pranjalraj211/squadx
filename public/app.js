@@ -22,6 +22,8 @@ const state = {
   // Simulation playback
   simMatch: null,
   simTimer: null,
+  simBreakTimer: null,
+  simCountdownTimer: null,
   simSpeed: 1,
   simInningNum: 1,
   resultInnTab: 1,
@@ -288,7 +290,7 @@ async function copyText(text, msg) {
 
 function leaveToHome() {
   stopPolling();
-  clearInterval(state.simTimer);
+  clearSimTimers();
   clearTimeout(state.tossRevealTimer);
   state.lastCoinFlipKey = null;
   state.draftTossAnimating = false;
@@ -1261,90 +1263,199 @@ async function runLocalH2H(batFirst = null, tossText = null) {
   }
 }
 
-/* ---------- Live 2-Innings Playback ---------- */
+/* ---------- Live 2-Innings Ball-by-Ball Playback ---------- */
+function clearSimTimers() {
+  clearInterval(state.simTimer);
+  clearTimeout(state.simBreakTimer);
+  clearInterval(state.simCountdownTimer);
+  state.simTimer = null;
+  state.simBreakTimer = null;
+  state.simCountdownTimer = null;
+}
+
 function startMatchPlayback(match) {
+  clearSimTimers();
   state.simMatch = match;
   state.simInningNum = 1;
   switchView("sim");
   playInning(match.innings1, 1);
 }
 
+function startInningsBreakCountdown(inn1, inn2) {
+  clearSimTimers();
+  let secsLeft = 2;
+  const breakEl = $("#innings-break-banner");
+  const titleEl = $("#ib-title");
+  const subEl = $("#ib-sub");
+  const timerEl = $("#ib-timer");
+  const commEl = $("#sim-commentary");
+
+  $("#sim-inning-pill").textContent = `INNINGS BREAK · TARGET ${inn2.target}`;
+  if (commEl) {
+    commEl.textContent = `${inn1.batting_team} finish at ${inn1.score}/${inn1.wickets} (${inn1.overs} ov). ${inn2.batting_team} need ${inn2.target} runs!`;
+  }
+  if (breakEl && titleEl && subEl && timerEl) {
+    titleEl.textContent = `INNINGS BREAK · 2ND INNINGS IN ${secsLeft}S`;
+    subEl.textContent = `${inn2.batting_team} need ${inn2.target} runs in 20.0 overs`;
+    timerEl.textContent = String(secsLeft);
+    breakEl.classList.remove("hidden");
+  }
+
+  state.simCountdownTimer = setInterval(() => {
+    secsLeft -= 1;
+    if (secsLeft > 0) {
+      if (titleEl) titleEl.textContent = `INNINGS BREAK · 2ND INNINGS IN ${secsLeft}S`;
+      if (timerEl) timerEl.textContent = String(secsLeft);
+    } else {
+      clearInterval(state.simCountdownTimer);
+      state.simCountdownTimer = null;
+    }
+  }, 1000);
+
+  state.simBreakTimer = setTimeout(() => {
+    clearSimTimers();
+    if (breakEl) breakEl.classList.add("hidden");
+    if (state.simMatch && $("#view-sim").classList.contains("active")) {
+      playInning(inn2, 2);
+    }
+  }, 2000);
+}
+
 function playInning(inn, innNum) {
-  clearInterval(state.simTimer);
+  clearSimTimers();
   state.simInningNum = innNum;
+  const breakEl = $("#innings-break-banner");
+  if (breakEl) breakEl.classList.add("hidden");
+
   $("#sim-inning-pill").textContent = innNum === 1 ? "1ST INNINGS · LIVE" : `2ND INNINGS · TARGET ${inn.target}`;
   $("#sim-team-label").textContent = `${inn.batting_team} BATTING`;
   $("#sim-target-label").textContent = innNum === 1 ? "SETTING TOTAL" : `NEED ${inn.target}`;
+  $("#sim-score").textContent = "0/0";
+  $("#sim-overs").textContent = "0.0 OV";
+  $("#sim-rr").textContent = "RR 0.00";
+  $("#sim-bowler").textContent = inn.over_summary[0] ? `Over 1: ${inn.over_summary[0].bowler}` : "—";
   $("#sim-feed").innerHTML = "";
   $("#sim-progress-fill").style.width = "0%";
+  const stripEl = $("#over-balls-strip");
+  if (stripEl) stripEl.innerHTML = "";
+  renderManhattanSvg("#sim-manhattan", []);
+
+  const overs = inn.over_summary || [];
+  if (!overs.length) {
+    if (innNum === 1 && state.simMatch?.innings2) {
+      startInningsBreakCountdown(inn, state.simMatch.innings2);
+    } else if (state.simMatch) {
+      state.simBreakTimer = setTimeout(() => showResult(state.simMatch), 600);
+    }
+    return;
+  }
 
   let ovIdx = 0;
+  let ballIdx = 0;
+  let runScore = 0;
+  let runWkts = 0;
+  let legalBalls = 0;
   let evIdx = 0;
   const shown = new Set();
 
-  const step = () => {
-    if (ovIdx >= inn.over_summary.length) {
-      clearInterval(state.simTimer);
-      if (innNum === 1) {
-        setTimeout(() => playInning(state.simMatch.innings2, 2), 900);
-      } else {
-        setTimeout(() => showResult(state.simMatch), 650);
-      }
+  const evToBallNum = (ovStr) => {
+    const parts = String(ovStr || "0.0").split(".");
+    return (parseInt(parts[0], 10) || 0) * 6 + (parseInt(parts[1], 10) || 0);
+  };
+
+  const finishCurrentInnings = () => {
+    clearInterval(state.simTimer);
+    state.simTimer = null;
+    if (innNum === 1 && state.simMatch?.innings2) {
+      startInningsBreakCountdown(inn, state.simMatch.innings2);
+    } else if (state.simMatch) {
+      const commEl = $("#sim-commentary");
+      if (commEl) commEl.textContent = "Match complete! Loading final scorecard...";
+      state.simBreakTimer = setTimeout(() => {
+        if (state.simMatch && $("#view-sim").classList.contains("active")) {
+          showResult(state.simMatch);
+        }
+      }, 1100);
+    }
+  };
+
+  const stepBall = () => {
+    if (ovIdx >= overs.length) {
+      finishCurrentInnings();
       return;
     }
 
-    const ov = inn.over_summary[ovIdx];
-    const balls = ovIdx === inn.over_summary.length - 1 ? inn.balls_used : (ovIdx + 1) * 6;
-    const ovStr = ovIdx === inn.over_summary.length - 1 ? inn.overs : `${ov.over}.0`;
-    const rr = balls ? (ov.score_after / (balls / 6)).toFixed(2) : "0.00";
+    const ov = overs[ovIdx];
+    const events = ov.events && ov.events.length ? ov.events : ["0"];
+    const evt = events[ballIdx];
+    const isLastBallOfOver = ballIdx === events.length - 1;
+    const isLastBallOfInnings = ovIdx === overs.length - 1 && isLastBallOfOver;
 
-    $("#sim-score").textContent = `${ov.score_after}/${ov.wickets_after}`;
+    legalBalls += 1;
+    if (evt === "W") {
+      runWkts += 1;
+    } else {
+      runScore += parseInt(evt, 10) || 0;
+    }
+    if (isLastBallOfOver) {
+      runScore = ov.score_after;
+      runWkts = ov.wickets_after;
+    }
+
+    const ovStr = isLastBallOfInnings ? inn.overs : `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
+    const rr = legalBalls ? (runScore / (legalBalls / 6)).toFixed(2) : "0.00";
+    const pct = inn.target ? (runScore / inn.target) * 100 : (legalBalls / 120) * 100;
+
+    $("#sim-score").textContent = `${runScore}/${runWkts}`;
     $("#sim-overs").textContent = `${ovStr} OV`;
     $("#sim-rr").textContent = `RR ${rr}`;
     $("#sim-bowler").textContent = `Over ${ov.over}: ${ov.bowler}`;
-    const pct = inn.target ? (ov.score_after / inn.target) * 100 : ((ovIdx + 1) / 20) * 100;
     $("#sim-progress-fill").style.width = `${Math.min(100, pct)}%`;
 
-    const lastEvt = ov.events[ov.events.length - 1] || "•";
     const dot = $("#sim-ball-dot");
-    dot.textContent = lastEvt;
-    dot.className = `sim-ball-dot ${lastEvt === "W" ? "wkt" : lastEvt === "6" ? "six" : lastEvt === "4" ? "four" : ""}`;
+    dot.textContent = evt === "0" ? "•" : evt;
+    dot.className = `sim-ball-dot ${evt === "W" ? "wkt" : evt === "6" ? "six" : evt === "4" ? "four" : ""}`;
 
-    const strip = $("#over-balls-strip");
-    if (strip) {
-      strip.innerHTML = ov.events
-        .map((ev) => `<span class="ball-chip ${ev === "W" ? "wkt" : ev === "6" ? "six" : ev === "4" ? "four" : ""}">${ev === "0" ? "•" : ev}</span>`)
+    if (stripEl) {
+      stripEl.innerHTML = events
+        .slice(0, ballIdx + 1)
+        .map((ev, idx) => `<span class="ball-chip ${ev === "W" ? "wkt" : ev === "6" ? "six" : ev === "4" ? "four" : ""} ${idx === ballIdx ? "latest" : ""}">${ev === "0" ? "•" : ev}</span>`)
         .join("");
     }
 
-    // Live Broadcast Commentary & Impact Flash
+    // Live Ball-by-Ball Broadcast Commentary & Impact Flash
     const commEl = $("#sim-commentary");
-    if (ov.wickets > 0) {
+    if (evt === "W") {
       sfx.wicket();
       flashImpact("WICKET!", "wicket");
-      if (commEl) commEl.textContent = `Timber! ${ov.bowler} strikes in Over ${ov.over} — ${ov.wickets} wicket${ov.wickets > 1 ? "s" : ""} in the over!`;
-    } else if (ov.runs >= 18) {
-      sfx.six();
-      flashImpact(`${ov.runs}-RUN OVER!`, "six");
-      if (commEl) commEl.textContent = `Carnage in Over ${ov.over}! ${ov.runs} smashed off ${ov.bowler}!`;
-    } else if (ov.events.includes("6")) {
+      if (commEl) commEl.textContent = `Timber! ${ov.bowler} strikes on ${ovStr}!`;
+    } else if (evt === "6") {
       sfx.six();
       flashImpact("SIX!", "six");
-      if (commEl) commEl.textContent = `Huge hit into the second tier! ${ov.runs} off Over ${ov.over}.`;
-    } else if (ov.events.includes("4")) {
+      if (commEl) commEl.textContent = `Huge SIX off ${ov.bowler}! Into the stands on ${ovStr}!`;
+    } else if (evt === "4") {
       sfx.four();
       flashImpact("FOUR!", "four");
-      if (commEl) commEl.textContent = `Pierced the gap beautifully! ${ov.runs} off ${ov.bowler}.`;
+      if (commEl) commEl.textContent = `FOUR! Pierced the gap off ${ov.bowler} (${ovStr}).`;
     } else if (commEl) {
-      commEl.textContent = ov.runs <= 4 ? `Tight over from ${ov.bowler} — just ${ov.runs} run${ov.runs === 1 ? "" : "s"} conceded.` : `${ov.runs} runs taken calmly off Over ${ov.over}.`;
+      if (isLastBallOfOver) {
+        commEl.textContent = `End of Over ${ov.over}: ${ov.runs} run${ov.runs === 1 ? "" : "s"}, ${ov.wickets} wkt (${ov.bowler}).`;
+      } else {
+        commEl.textContent = evt === "0"
+          ? `Dot ball from ${ov.bowler} (${ovStr}).`
+          : `${evt} run${evt === "1" ? "" : "s"} taken off ${ov.bowler} (${ovStr}).`;
+      }
     }
 
-    renderManhattanSvg("#sim-manhattan", inn.over_summary.slice(0, ovIdx + 1));
+    // Update Manhattan chart live on each completed over (or partial live over)
+    if (isLastBallOfOver) {
+      renderManhattanSvg("#sim-manhattan", overs.slice(0, ovIdx + 1));
+    }
 
+    // Show milestone / wicket feed cards right on the exact ball!
     while (evIdx < inn.events.length) {
       const ev = inn.events[evIdx];
-      const evOv = Math.floor(parseFloat(ev.over)) + 1;
-      if (evOv <= ov.over || ovIdx === inn.over_summary.length - 1) {
+      if (evToBallNum(ev.over) <= legalBalls || isLastBallOfInnings) {
         if (!shown.has(evIdx)) {
           shown.add(evIdx);
           const card = document.createElement("div");
@@ -1356,17 +1467,24 @@ function playInning(inn, innNum) {
       } else break;
     }
 
-    ovIdx += 1;
+    if (isLastBallOfOver) {
+      ovIdx += 1;
+      ballIdx = 0;
+    } else {
+      ballIdx += 1;
+    }
+
+    if (ovIdx >= overs.length) {
+      finishCurrentInnings();
+    }
   };
 
-  step();
+  stepBall();
   const schedule = () => {
     clearInterval(state.simTimer);
-    const delay = state.simSpeed === 6 ? 90 : state.simSpeed === 3 ? 210 : 480;
-    state.simTimer = setInterval(() => {
-      step();
-      if (ovIdx >= inn.over_summary.length) clearInterval(state.simTimer);
-    }, delay);
+    if (ovIdx >= overs.length) return;
+    const delay = state.simSpeed === 6 ? 25 : state.simSpeed === 3 ? 65 : 180;
+    state.simTimer = setInterval(stepBall, delay);
   };
   schedule();
   $("#btn-sim-speed").onclick = () => {
@@ -1377,7 +1495,9 @@ function playInning(inn, innNum) {
 }
 
 function finishSimImmediately() {
-  clearInterval(state.simTimer);
+  clearSimTimers();
+  const breakEl = $("#innings-break-banner");
+  if (breakEl) breakEl.classList.add("hidden");
   if (state.simMatch) showResult(state.simMatch);
 }
 
@@ -1489,6 +1609,7 @@ function renderScorecards() {
 }
 
 async function handleRematch() {
+  clearSimTimers();
   if (state.mode === "online") {
     try {
       clearTimeout(state.tossRevealTimer);
