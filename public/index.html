@@ -91,7 +91,7 @@
           </div>
 
           <p class="hero-tagline">
-            Two captains. Real IPL franchise squads. <strong>Max 4 overseas.</strong> One coin toss.
+            Two captains. Real IPL franchise squads. <strong>Max 4 overseas.</strong> Toss for first pick &amp; bat/bowl.
             Build your ultimate Playing XI and settle it over 20 overs.
           </p>
 
@@ -166,13 +166,13 @@
           <div class="steps-grid">
             <div class="step-card">
               <div class="step-num">01</div>
-              <h3>SPIN &amp; DRAFT</h3>
-              <p>Alternate turns spinning real IPL squads (2008&ndash;2026). Pick any player into any slot 1&ndash;11 &mdash; max 4 overseas, 1 Wicketkeeper required.</p>
+              <h3>TOSS &amp; DRAFT</h3>
+              <p>Flip a coin toss to decide who spins &amp; picks first, then alternate drafting real IPL squads (max 4 overseas, 1 WK required).</p>
             </div>
             <div class="step-card">
               <div class="step-num">02</div>
-              <h3>FLIP THE TOSS</h3>
-              <p>Once both XIs hit 11/11, flip the 3D coin. Winner decides whether to Bat First or Bowl First based on team strength.</p>
+              <h3>MATCH TOSS</h3>
+              <p>Once both XIs hit 11/11, flip the 3D coin again. Winner decides whether to Bat First or Bowl First based on team strength.</p>
             </div>
             <div class="step-card">
               <div class="step-num">03</div>
@@ -350,9 +350,9 @@
     <section id="view-toss" class="view">
       <div class="toss-wrap">
         <div class="toss-card">
-          <div class="sec-badge">CENTER PITCH &middot; COIN TOSS</div>
+          <div class="sec-badge" id="toss-badge">CENTER PITCH &middot; COIN TOSS</div>
           <h2 class="toss-title" id="toss-title">CALL THE COIN!</h2>
-          <p class="toss-sub" id="toss-sub">Both Playing XIs are locked in. Flip the coin to decide who bats first!</p>
+          <p class="toss-sub" id="toss-sub">Flip the coin to settle who goes first!</p>
 
           <div class="coin-stage">
             <div class="coin-3d" id="toss-coin">
@@ -370,6 +370,11 @@
           <div class="toss-actions" id="toss-call-btns">
             <button class="btn-primary-cx toss-btn" id="btn-call-heads">HEADS</button>
             <button class="btn-glass toss-btn" id="btn-call-tails">TAILS</button>
+          </div>
+
+          <div class="toss-actions hidden" id="toss-draft-choice-btns">
+            <button class="btn-primary-cx toss-btn" id="btn-choose-first">&#127920; SPIN FIRST</button>
+            <button class="btn-glass green toss-btn" id="btn-choose-second">&#9203; SPIN SECOND</button>
           </div>
 
           <div class="toss-actions hidden" id="toss-choice-btns">
