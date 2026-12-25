@@ -995,7 +995,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
     return {
         "code": room["code"],
         "mode": room["mode"],
-        "status": room["status"],  # waiting | drafting | completed
+        "status": room["status"],  # waiting | draft_toss | drafting | toss | completed
         "turn": room["turn"],
         "first_turn": room["first_turn"],
         "current_squad": room["current_squad"],
@@ -1025,6 +1025,8 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
         ),
         "last_pick": room.get("last_pick"),
         "toss": room.get("toss"),
+        "draft_toss": room.get("draft_toss"),
+        "draft_toss_text": room.get("draft_toss_text"),
         "match_result": room.get("match_result"),
     }
 
@@ -1045,6 +1047,23 @@ def find_player_slot_num(room: dict[str, Any], token: str) -> int | None:
     return None
 
 
+def start_draft_toss(room: dict[str, Any]) -> None:
+    p2 = room["players"].get(2)
+    is_bot_match = bool(p2 and p2["is_bot"])
+    room["current_squad"] = None
+    room["status"] = "draft_toss"
+    room["toss"] = {
+        "phase": "draft",
+        "caller": 1 if is_bot_match else random.choice([1, 2]),
+        "call": None,
+        "coin": None,
+        "winner": None,
+        "choice": None,
+    }
+    room["draft_toss"] = None
+    room["draft_toss_text"] = None
+
+
 def maybe_finish_match(room: dict[str, Any]) -> None:
     p1 = room["players"][1]
     p2 = room["players"].get(2)
@@ -1058,6 +1077,7 @@ def maybe_finish_match(room: dict[str, Any]) -> None:
         room["current_squad"] = None
         room["status"] = "toss"
         room["toss"] = {
+            "phase": "match",
             "caller": random.choice([1, 2]) if not room["players"][2]["is_bot"] else 1,
             "call": None,
             "coin": None,
@@ -1365,7 +1385,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                         if mode == "bot":
                             p2 = new_player_slot(random.choice(BOT_NAMES), is_bot=True)
                             room["players"][2] = p2
-                            room["status"] = "drafting"
+                            start_draft_toss(room)
                         ROOMS[code] = room
                         self._send_json({
                             "code": code,
@@ -1391,7 +1411,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                             name = f"{name} 2"
                         p2 = new_player_slot(name, is_bot=False)
                         room["players"][2] = p2
-                        room["status"] = "drafting"
+                        start_draft_toss(room)
                         room["updated_at"] = time.time()
                         if code in MATCH_QUEUE:
                             MATCH_QUEUE.remove(code)
@@ -1417,7 +1437,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                     name = f"{name} 2"
                                 p2 = new_player_slot(name, is_bot=False)
                                 room["players"][2] = p2
-                                room["status"] = "drafting"
+                                start_draft_toss(room)
                                 room["updated_at"] = time.time()
                                 self._send_json({
                                     "code": cand_code,
@@ -1477,7 +1497,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 return
                             room["players"][2] = new_player_slot(random.choice(BOT_NAMES), is_bot=True)
                             room["mode"] = "bot"
-                            room["status"] = "drafting"
+                            start_draft_toss(room)
                             room["updated_at"] = time.time()
                             if code in MATCH_QUEUE:
                                 MATCH_QUEUE.remove(code)
@@ -1500,22 +1520,23 @@ class IPLHandler(BaseHTTPRequestHandler):
                                     pd["slots"] = [None] * 11
                                     pd["captain_id"] = None
                                     pd["rerolls_left"] = 1
-                            room["first_turn"] = 2 if room["first_turn"] == 1 else 1
-                            room["turn"] = room["first_turn"]
-                            room["status"] = "drafting" if p2 else "waiting"
                             room["used_squads"] = []
                             room["current_squad"] = None
                             room["last_pick"] = None
-                            room["toss"] = None
                             room["match_result"] = None
+                            if p2:
+                                start_draft_toss(room)
+                            else:
+                                room["status"] = "waiting"
+                                room["toss"] = None
+                                room["draft_toss"] = None
+                                room["draft_toss_text"] = None
                             room["updated_at"] = time.time()
-                            if room["status"] == "drafting" and room["players"][room["turn"]]["is_bot"]:
-                                bot_take_turn(conn, room)
                             self._send_json(serialize_room(room))
                             return
 
                         if action == "toss-call":
-                            if room["status"] != "toss" or not room.get("toss"):
+                            if room["status"] not in ("draft_toss", "toss") or not room.get("toss"):
                                 self._send_json({"error": "Not in toss phase"}, 400)
                                 return
                             t = room["toss"]
@@ -1536,29 +1557,46 @@ class IPLHandler(BaseHTTPRequestHandler):
                             t["winner"] = winner
                             room["updated_at"] = time.time()
 
-                            # If bot won the toss, bot picks bat or bowl automatically!
+                            # If bot won the toss, bot picks automatically!
                             if room["players"][winner]["is_bot"]:
-                                bot_choice = random.choice(["bat", "bowl"])
-                                t["choice"] = bot_choice
                                 other = 1 if winner == 2 else 2
-                                bat_first = winner if bot_choice == "bat" else other
                                 w_name = room["players"][winner]["name"]
-                                p1 = room["players"][1]
-                                p2 = room["players"][2]
-                                room["status"] = "completed"
-                                room["match_result"] = run_h2h_match(
-                                    p1["name"], p1["slots"], p1["captain_id"],
-                                    p2["name"], p2["slots"], p2["captain_id"],
-                                    max_overs=20,
-                                    bat_first=bat_first,
-                                    toss_winner=winner,
-                                    toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
-                                )
+                                if room["status"] == "draft_toss":
+                                    bot_choice = random.choice(["first", "second"])
+                                    first_turn = winner if bot_choice == "first" else other
+                                    first_name = room["players"][first_turn]["name"]
+                                    t["choice"] = bot_choice
+                                    room["first_turn"] = first_turn
+                                    room["turn"] = first_turn
+                                    room["draft_toss"] = dict(t)
+                                    room["draft_toss_text"] = (
+                                        f"{w_name} won the draft toss ({coin.upper()}) and elected to spin {bot_choice} "
+                                        f"({first_name} drafts #1)"
+                                    )
+                                    room["toss"] = None
+                                    room["status"] = "drafting"
+                                    if room["players"][room["turn"]]["is_bot"]:
+                                        bot_take_turn(conn, room)
+                                else:
+                                    bot_choice = random.choice(["bat", "bowl"])
+                                    t["choice"] = bot_choice
+                                    bat_first = winner if bot_choice == "bat" else other
+                                    p1 = room["players"][1]
+                                    p2 = room["players"][2]
+                                    room["status"] = "completed"
+                                    room["match_result"] = run_h2h_match(
+                                        p1["name"], p1["slots"], p1["captain_id"],
+                                        p2["name"], p2["slots"], p2["captain_id"],
+                                        max_overs=20,
+                                        bat_first=bat_first,
+                                        toss_winner=winner,
+                                        toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
+                                    )
                             self._send_json(serialize_room(room))
                             return
 
                         if action == "toss-choose":
-                            if room["status"] != "toss" or not room.get("toss"):
+                            if room["status"] not in ("draft_toss", "toss") or not room.get("toss"):
                                 self._send_json({"error": "Not in toss phase"}, 400)
                                 return
                             t = room["toss"]
@@ -1569,13 +1607,36 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 self._send_json({"error": "Only the toss winner can choose"}, 409)
                                 return
                             choice = str(body.get("choice", "")).lower()
+                            other = 1 if pnum == 2 else 2
+                            w_name = room["players"][pnum]["name"]
+
+                            if room["status"] == "draft_toss":
+                                if choice not in ("first", "second"):
+                                    self._send_json({"error": "choice must be 'first' or 'second'"}, 400)
+                                    return
+                                first_turn = pnum if choice == "first" else other
+                                first_name = room["players"][first_turn]["name"]
+                                t["choice"] = choice
+                                room["first_turn"] = first_turn
+                                room["turn"] = first_turn
+                                room["draft_toss"] = dict(t)
+                                room["draft_toss_text"] = (
+                                    f"{w_name} won the draft toss ({t['coin'].upper()}) and elected to spin {choice} "
+                                    f"({first_name} drafts #1)"
+                                )
+                                room["toss"] = None
+                                room["status"] = "drafting"
+                                room["updated_at"] = time.time()
+                                if room["players"][room["turn"]]["is_bot"]:
+                                    bot_take_turn(conn, room)
+                                self._send_json(serialize_room(room))
+                                return
+
                             if choice not in ("bat", "bowl"):
                                 self._send_json({"error": "choice must be 'bat' or 'bowl'"}, 400)
                                 return
                             t["choice"] = choice
-                            other = 1 if pnum == 2 else 2
                             bat_first = pnum if choice == "bat" else other
-                            w_name = room["players"][pnum]["name"]
                             p1 = room["players"][1]
                             p2 = room["players"][2]
                             room["status"] = "completed"
