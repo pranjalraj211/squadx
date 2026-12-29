@@ -269,6 +269,7 @@ function bindEvents() {
       if (t === "home") leaveToHome();
       else if (t === "honours") openHonoursModal();
       else if (t === "explorer") openExplorerModal();
+      else if (t === "stats") window.location.href = "/stats";
       else {
         leaveToHome();
         setTimeout(() => $(`#sec-${t}`).scrollIntoView({ behavior: "smooth" }), 60);
@@ -1808,7 +1809,7 @@ function sendAnalyticsPing(viewName = null, isFirst = false) {
       if (!d) return;
       const el = $("#topbar-online");
       if (el && typeof d.online_now === "number") {
-        el.textContent = `${d.online_now} ONLINE · LIVE 1v1 DRAFT · 2008–2026`;
+        el.textContent = `${d.online_now} LIVE`;
       }
     })
     .catch(() => {});
