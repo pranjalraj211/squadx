@@ -233,7 +233,7 @@
         tbody.innerHTML = (d.last_7_days || []).length
           ? d.last_7_days.map((r) => `
               <tr>
-                <td>${r.day}</td>
+                <td>${r.day === "pre-volume" ? "Pre-volume (est.)" : r.day}</td>
                 <td class="num">${r.unique_visitors}</td>
                 <td class="num">${r.page_views}</td>
                 <td class="num">${r.peak_online}</td>
