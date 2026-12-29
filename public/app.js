@@ -3,6 +3,7 @@
    ============================================================ */
 
 const NAME_KEY = "ipldraft_player_name_v1";
+const ROOM_SESSION_KEY = "squadx_active_room_v1";
 
 const state = {
   meta: null,
@@ -144,11 +145,37 @@ async function init() {
     btn.disabled = false;
     btn.innerHTML = '<span class="btn-ico">&#9889;</span> FIND RANDOM OPPONENT';
 
-    // Auto-fill invite code from URL (?room=ABCDE)
-    const urlCode = new URLSearchParams(window.location.search).get("room");
-    if (urlCode) {
-      $("#input-join-code").value = urlCode.toUpperCase().slice(0, 5);
-      showToast(`Room code ${urlCode.toUpperCase()} ready — click JOIN!`);
+    // Auto-reconnect on accidental refresh OR auto-fill invite code from URL (?room=ABCDE)
+    const savedRaw = sessionStorage.getItem(ROOM_SESSION_KEY);
+    let reconnected = false;
+    if (savedRaw) {
+      try {
+        const s = JSON.parse(savedRaw);
+        if (s?.code && s?.player_token) {
+          const rr = await fetch(`/api/rooms/${s.code}?token=${encodeURIComponent(s.player_token)}`);
+          if (rr.ok) {
+            const room = await rr.json();
+            if (room.status !== "completed") {
+              enterOnlineRoom({ code: s.code, player_num: s.player_num, player_token: s.player_token, room });
+              showToast(`Reconnected to room ${s.code}!`);
+              reconnected = true;
+            } else {
+              sessionStorage.removeItem(ROOM_SESSION_KEY);
+            }
+          } else {
+            sessionStorage.removeItem(ROOM_SESSION_KEY);
+          }
+        }
+      } catch {
+        sessionStorage.removeItem(ROOM_SESSION_KEY);
+      }
+    }
+    if (!reconnected) {
+      const urlCode = new URLSearchParams(window.location.search).get("room");
+      if (urlCode) {
+        $("#input-join-code").value = urlCode.toUpperCase().slice(0, 5);
+        showToast(`Room code ${urlCode.toUpperCase()} ready — click JOIN!`);
+      }
     }
   } catch (err) {
     console.error(err);
@@ -237,6 +264,7 @@ function bindEvents() {
   $("#btn-choose-second").onclick = () => handleTossChoose("second");
   $("#btn-choose-bat").onclick = () => handleTossChoose("bat");
   $("#btn-choose-bowl").onclick = () => handleTossChoose("bowl");
+  $("#btn-takeover-bot").onclick = takeoverAbandonedOpponent;
 
   // Result CTAs
   $("#tab-inn-1").onclick = () => { state.resultInnTab = 1; renderScorecards(); };
@@ -292,6 +320,16 @@ async function copyText(text, msg) {
 }
 
 function leaveToHome() {
+  if (state.mode === "online" && state.roomCode && state.myToken) {
+    fetch(`/api/rooms/${state.roomCode}/leave`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ player_token: state.myToken }),
+    }).catch(() => {});
+  }
+  try { sessionStorage.removeItem(ROOM_SESSION_KEY); } catch {}
+  const awayEl = $("#opp-away-banner");
+  if (awayEl) awayEl.classList.add("hidden");
   stopPolling();
   clearSimTimers();
   clearTimeout(state.tossRevealTimer);
@@ -328,11 +366,14 @@ async function createOnlineRoom(mode) {
 
 async function findRandomMatch() {
   const player_name = getMyName();
+  const btn = $("#btn-find-random");
+  if (btn.disabled) return;
+  btn.disabled = true;
   try {
     const res = await fetch("/api/rooms/matchmake", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ player_name }),
+      body: JSON.stringify({ player_name, sid: getAnalyticsSid() }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Matchmaking failed");
@@ -342,6 +383,8 @@ async function findRandomMatch() {
     }
   } catch (err) {
     showToast(err.message);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -374,9 +417,45 @@ function enterOnlineRoom(data) {
   state.selectedPlayerId = null;
   state.simMatch = null;
   state.room = data.room;
+  try {
+    sessionStorage.setItem(ROOM_SESSION_KEY, JSON.stringify({
+      code: data.code,
+      player_num: data.player_num,
+      player_token: data.player_token,
+    }));
+  } catch {}
   window.history.replaceState({}, "", `/?room=${data.code}`);
   syncOnlineView();
   startPolling();
+}
+
+function updateOpponentAwayBanner(room) {
+  const el = $("#opp-away-banner");
+  if (!el) return;
+  if (state.mode !== "online" || !room || !["draft_toss", "drafting", "toss"].includes(room.status)) {
+    el.classList.add("hidden");
+    return;
+  }
+  const oppNum = state.myNum === 1 ? 2 : 1;
+  const opp = room[`p${oppNum}`];
+  if (!opp || opp.is_bot || (opp.idle_sec || 0) < 20) {
+    el.classList.add("hidden");
+    return;
+  }
+  $("#opp-away-text").textContent = `${opp.name} looks offline (${opp.idle_sec}s)`;
+  el.classList.remove("hidden");
+}
+
+async function takeoverAbandonedOpponent() {
+  if (!state.roomCode || !state.myToken) return;
+  try {
+    await roomAction("takeover-bot");
+    $("#opp-away-banner").classList.add("hidden");
+    showToast("AI Bot took over — match continues!");
+    syncOnlineView();
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 function startPolling() {
@@ -384,7 +463,13 @@ function startPolling() {
   state.pollTimer = setInterval(async () => {
     if (state.mode !== "online" || !state.roomCode) return;
     try {
-      const res = await fetch(`/api/rooms/${state.roomCode}`);
+      const tokQs = state.myToken ? `?token=${encodeURIComponent(state.myToken)}` : "";
+      const res = await fetch(`/api/rooms/${state.roomCode}${tokQs}`);
+      if (res.status === 404) {
+        try { sessionStorage.removeItem(ROOM_SESSION_KEY); } catch {}
+        stopPolling();
+        return;
+      }
       if (!res.ok) return;
       const room = await res.json();
       const prevStatus = state.room?.status;
@@ -393,6 +478,7 @@ function startPolling() {
       const prevTossKey = `${state.room?.toss?.call}|${state.room?.toss?.coin}|${state.room?.toss?.winner}|${state.room?.toss?.choice}`;
       const nextTossKey = `${room.toss?.call}|${room.toss?.coin}|${room.toss?.winner}|${room.toss?.choice}`;
       state.room = room;
+      updateOpponentAwayBanner(room);
       if (prevTurn !== room.turn || prevSquadKey !== room.current_squad?.squad_key) {
         state.selectedPlayerId = null;
       }
