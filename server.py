@@ -183,6 +183,17 @@ def init_analytics(conn: sqlite3.Connection | None = None) -> None:
                     """,
                     ("2026-12-29", 6, 4, 4, 1, 0, 1, 0, 0, 0, 0),
                 )
+            # Idempotent pre-volume baseline row (user-reported totals lost before persistent volume was attached)
+            aconn.execute(
+                """
+                INSERT OR IGNORE INTO analytics_daily (
+                    day, page_views, unique_visitors, peak_online,
+                    rooms_created, rooms_private, rooms_random, rooms_bot,
+                    local_matches, matches_completed, super_overs
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("pre-volume", 300, 100, 0, 30, 0, 0, 0, 0, 20, 0),
+            )
             cutoff = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=30)).strftime("%Y-%m-%d")
             aconn.execute("DELETE FROM analytics_visitors WHERE day < ?", (cutoff,))
             row = aconn.execute("SELECT COALESCE(MAX(peak_online), 0) AS p FROM analytics_daily").fetchone()
@@ -349,7 +360,7 @@ def build_full_stats(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
             """
         ).fetchone()
         last7_rows = aconn.execute(
-            "SELECT * FROM analytics_daily ORDER BY day DESC LIMIT 30"
+            "SELECT * FROM analytics_daily ORDER BY CASE WHEN day = 'pre-volume' THEN 1 ELSE 0 END ASC, day DESC LIMIT 30"
         ).fetchall()
 
     return {
