@@ -35,6 +35,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "ipl_players.db"
+ANALYTICS_DB_PATH = Path(os.environ.get("ANALYTICS_DB_PATH", str(ROOT / "data" / "analytics.db")))
 PUBLIC_DIR = ROOT / "public"
 
 ALLOWED_SORTS = {
@@ -127,44 +128,66 @@ def today_key() -> str:
     return datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
 
 
-def init_analytics(conn: sqlite3.Connection) -> None:
+def get_analytics_conn() -> sqlite3.Connection:
+    ANALYTICS_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(ANALYTICS_DB_PATH, timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_analytics(conn: sqlite3.Connection | None = None) -> None:
     global ANALYTICS_READY, PEAK_ONLINE_ALL_TIME
     if ANALYTICS_READY:
         return
     with ANALYTICS_LOCK:
         if ANALYTICS_READY:
             return
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS analytics_daily (
-                day TEXT PRIMARY KEY,
-                page_views INTEGER DEFAULT 0,
-                unique_visitors INTEGER DEFAULT 0,
-                peak_online INTEGER DEFAULT 0,
-                rooms_created INTEGER DEFAULT 0,
-                rooms_private INTEGER DEFAULT 0,
-                rooms_random INTEGER DEFAULT 0,
-                rooms_bot INTEGER DEFAULT 0,
-                local_matches INTEGER DEFAULT 0,
-                matches_completed INTEGER DEFAULT 0,
-                super_overs INTEGER DEFAULT 0
+        with get_analytics_conn() as aconn:
+            aconn.execute("PRAGMA journal_mode=WAL")
+            aconn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS analytics_daily (
+                    day TEXT PRIMARY KEY,
+                    page_views INTEGER DEFAULT 0,
+                    unique_visitors INTEGER DEFAULT 0,
+                    peak_online INTEGER DEFAULT 0,
+                    rooms_created INTEGER DEFAULT 0,
+                    rooms_private INTEGER DEFAULT 0,
+                    rooms_random INTEGER DEFAULT 0,
+                    rooms_bot INTEGER DEFAULT 0,
+                    local_matches INTEGER DEFAULT 0,
+                    matches_completed INTEGER DEFAULT 0,
+                    super_overs INTEGER DEFAULT 0
+                )
+                """
             )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS analytics_visitors (
-                day TEXT NOT NULL,
-                sid TEXT NOT NULL,
-                PRIMARY KEY (day, sid)
+            aconn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS analytics_visitors (
+                    day TEXT NOT NULL,
+                    sid TEXT NOT NULL,
+                    PRIMARY KEY (day, sid)
+                )
+                """
             )
-            """
-        )
-        cutoff = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=14)).strftime("%Y-%m-%d")
-        conn.execute("DELETE FROM analytics_visitors WHERE day < ?", (cutoff,))
-        row = conn.execute("SELECT COALESCE(MAX(peak_online), 0) AS p FROM analytics_daily").fetchone()
-        PEAK_ONLINE_ALL_TIME = int(row["p"]) if row else 0
-        conn.commit()
+            # One-time baseline seed captured right before attaching the persistent Railway volume
+            cnt = aconn.execute("SELECT COUNT(*) AS c FROM analytics_daily").fetchone()["c"]
+            if cnt == 0:
+                aconn.execute(
+                    """
+                    INSERT OR IGNORE INTO analytics_daily (
+                        day, page_views, unique_visitors, peak_online,
+                        rooms_created, rooms_private, rooms_random, rooms_bot,
+                        local_matches, matches_completed, super_overs
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    ("2026-12-29", 6, 4, 4, 1, 0, 1, 0, 0, 0, 0),
+                )
+            cutoff = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=30)).strftime("%Y-%m-%d")
+            aconn.execute("DELETE FROM analytics_visitors WHERE day < ?", (cutoff,))
+            row = aconn.execute("SELECT COALESCE(MAX(peak_online), 0) AS p FROM analytics_daily").fetchone()
+            PEAK_ONLINE_ALL_TIME = int(row["p"]) if row else 0
+            aconn.commit()
         ANALYTICS_READY = True
 
 
@@ -178,28 +201,29 @@ def _prune_online_locked(now: float) -> None:
         ONLINE_SESSIONS.pop(sid, None)
 
 
-def record_event(conn: sqlite3.Connection, *metrics: str) -> None:
+def record_event(conn: sqlite3.Connection | None, *metrics: str) -> None:
     valid = [m for m in metrics if m in ALLOWED_ANALYTICS_COLS]
     if not valid:
         return
-    init_analytics(conn)
+    init_analytics()
     day = today_key()
     with ANALYTICS_LOCK:
-        _ensure_day_row(conn, day)
-        set_sql = ", ".join(f"{col} = {col} + 1" for col in valid)
-        conn.execute(f"UPDATE analytics_daily SET {set_sql} WHERE day = ?", (day,))
-        conn.commit()
+        with get_analytics_conn() as aconn:
+            _ensure_day_row(aconn, day)
+            set_sql = ", ".join(f"{col} = {col} + 1" for col in valid)
+            aconn.execute(f"UPDATE analytics_daily SET {set_sql} WHERE day = ?", (day,))
+            aconn.commit()
 
 
 def record_ping(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection | None,
     sid: str,
     view: str = "home",
     device: str = "desktop",
     is_first: bool = False,
 ) -> dict[str, Any]:
     global PEAK_ONLINE_ALL_TIME
-    init_analytics(conn)
+    init_analytics()
     clean_sid = re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:40]
     clean_view = view if view in ALLOWED_VIEWS else "home"
     clean_dev = device if device in ALLOWED_DEVICES else "desktop"
@@ -212,32 +236,33 @@ def record_ping(
         online_now = len(ONLINE_SESSIONS)
         if online_now > PEAK_ONLINE_ALL_TIME:
             PEAK_ONLINE_ALL_TIME = online_now
-        _ensure_day_row(conn, day)
-        if clean_sid:
-            cur = conn.execute(
-                "INSERT OR IGNORE INTO analytics_visitors (day, sid) VALUES (?, ?)",
-                (day, clean_sid),
-            )
-            if cur.rowcount > 0:
-                conn.execute(
-                    "UPDATE analytics_daily SET unique_visitors = unique_visitors + 1 WHERE day = ?",
+        with get_analytics_conn() as aconn:
+            _ensure_day_row(aconn, day)
+            if clean_sid:
+                cur = aconn.execute(
+                    "INSERT OR IGNORE INTO analytics_visitors (day, sid) VALUES (?, ?)",
+                    (day, clean_sid),
+                )
+                if cur.rowcount > 0:
+                    aconn.execute(
+                        "UPDATE analytics_daily SET unique_visitors = unique_visitors + 1 WHERE day = ?",
+                        (day,),
+                    )
+            if is_first:
+                aconn.execute(
+                    "UPDATE analytics_daily SET page_views = page_views + 1 WHERE day = ?",
                     (day,),
                 )
-        if is_first:
-            conn.execute(
-                "UPDATE analytics_daily SET page_views = page_views + 1 WHERE day = ?",
-                (day,),
+            aconn.execute(
+                "UPDATE analytics_daily SET peak_online = MAX(peak_online, ?) WHERE day = ?",
+                (online_now, day),
             )
-        conn.execute(
-            "UPDATE analytics_daily SET peak_online = MAX(peak_online, ?) WHERE day = ?",
-            (online_now, day),
-        )
-        conn.commit()
-    return build_live_summary(conn)
+            aconn.commit()
+    return build_live_summary()
 
 
-def build_live_summary(conn: sqlite3.Connection) -> dict[str, Any]:
-    init_analytics(conn)
+def build_live_summary(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    init_analytics()
     now = time.time()
     day = today_key()
     with ANALYTICS_LOCK:
@@ -246,12 +271,13 @@ def build_live_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         peak_all = PEAK_ONLINE_ALL_TIME
     with ROOMS_LOCK:
         active_rooms = len(ROOMS)
-    today_row = conn.execute(
-        "SELECT COALESCE(matches_completed, 0) AS m FROM analytics_daily WHERE day = ?", (day,)
-    ).fetchone()
-    total_row = conn.execute(
-        "SELECT COALESCE(SUM(matches_completed), 0) AS m FROM analytics_daily"
-    ).fetchone()
+    with get_analytics_conn() as aconn:
+        today_row = aconn.execute(
+            "SELECT COALESCE(matches_completed, 0) AS m FROM analytics_daily WHERE day = ?", (day,)
+        ).fetchone()
+        total_row = aconn.execute(
+            "SELECT COALESCE(SUM(matches_completed), 0) AS m FROM analytics_daily"
+        ).fetchone()
     return {
         "online_now": online_now,
         "peak_online": peak_all,
@@ -261,8 +287,8 @@ def build_live_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def build_full_stats(conn: sqlite3.Connection) -> dict[str, Any]:
-    init_analytics(conn)
+def build_full_stats(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    init_analytics()
     now = time.time()
     day = today_key()
     with ANALYTICS_LOCK:
@@ -302,28 +328,29 @@ def build_full_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "matches_completed": 0,
         "super_overs": 0,
     }
-    t_row = conn.execute("SELECT * FROM analytics_daily WHERE day = ?", (day,)).fetchone()
-    today_stats = dict(t_row) if t_row else empty_day
+    with get_analytics_conn() as aconn:
+        t_row = aconn.execute("SELECT * FROM analytics_daily WHERE day = ?", (day,)).fetchone()
+        today_stats = dict(t_row) if t_row else empty_day
 
-    all_row = conn.execute(
-        """
-        SELECT
-            COALESCE(SUM(page_views), 0) AS page_views,
-            COALESCE(SUM(unique_visitors), 0) AS unique_visitors,
-            COALESCE(MAX(peak_online), 0) AS peak_online,
-            COALESCE(SUM(rooms_created), 0) AS rooms_created,
-            COALESCE(SUM(rooms_private), 0) AS rooms_private,
-            COALESCE(SUM(rooms_random), 0) AS rooms_random,
-            COALESCE(SUM(rooms_bot), 0) AS rooms_bot,
-            COALESCE(SUM(local_matches), 0) AS local_matches,
-            COALESCE(SUM(matches_completed), 0) AS matches_completed,
-            COALESCE(SUM(super_overs), 0) AS super_overs
-        FROM analytics_daily
-        """
-    ).fetchone()
-    last7_rows = conn.execute(
-        "SELECT * FROM analytics_daily ORDER BY day DESC LIMIT 7"
-    ).fetchall()
+        all_row = aconn.execute(
+            """
+            SELECT
+                COALESCE(SUM(page_views), 0) AS page_views,
+                COALESCE(SUM(unique_visitors), 0) AS unique_visitors,
+                COALESCE(MAX(peak_online), 0) AS peak_online,
+                COALESCE(SUM(rooms_created), 0) AS rooms_created,
+                COALESCE(SUM(rooms_private), 0) AS rooms_private,
+                COALESCE(SUM(rooms_random), 0) AS rooms_random,
+                COALESCE(SUM(rooms_bot), 0) AS rooms_bot,
+                COALESCE(SUM(local_matches), 0) AS local_matches,
+                COALESCE(SUM(matches_completed), 0) AS matches_completed,
+                COALESCE(SUM(super_overs), 0) AS super_overs
+            FROM analytics_daily
+            """
+        ).fetchone()
+        last7_rows = aconn.execute(
+            "SELECT * FROM analytics_daily ORDER BY day DESC LIMIT 30"
+        ).fetchall()
 
     return {
         "online_now": online_now,
@@ -335,6 +362,7 @@ def build_full_stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "today": today_stats,
         "all_time": dict(all_row) if all_row else {},
         "last_7_days": [dict(r) for r in last7_rows],
+        "persistent": True,
         "server_uptime_sec": int(now - SERVER_STARTED_AT),
         "updated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat(timespec="seconds"),
     }
