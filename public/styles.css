@@ -158,18 +158,33 @@ html[data-theme="day"] .arena-bg {
 .topbar-ticker {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  color: var(--muted);
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--text);
+  text-decoration: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  white-space: nowrap;
 }
-@media (max-width: 720px) { .topbar-ticker { display: none; } }
+.topbar-ticker:hover { border-color: var(--cyan); color: var(--cyan-soft); }
+@media (max-width: 780px) {
+  .ticker-desktop { display: none; }
+  .topbar-ticker { font-size: 10px; padding: 4px 8px; }
+  .topbar { padding: 0 12px; gap: 6px; }
+}
 .live-dot {
   width: 8px; height: 8px; border-radius: 50%; background: var(--crimson);
   box-shadow: 0 0 10px var(--crimson);
   animation: pulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
 }
+.live-dot.online { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+.stats-inline-link { color: var(--cyan); font-weight: 700; text-decoration: none; margin-left: 6px; }
+.stats-inline-link:hover { text-decoration: underline; }
 @keyframes pulse { 0%,100%{opacity:0.45;transform:scale(0.85)} 50%{opacity:1;transform:scale(1.2)} }
 
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
