@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=stats2" />
+  <link rel="stylesheet" href="/styles.css?v=venue1" />
 </head>
 <body>
   <!-- New SquadX Broadcast Layout + Classic Floodlit Stadium Cricket Palette -->
@@ -365,6 +365,14 @@
           <h2 class="toss-title" id="toss-title">CALL THE COIN!</h2>
           <p class="toss-sub" id="toss-sub">Flip the coin to settle who goes first!</p>
 
+          <div class="venue-pitch-card hidden" id="toss-venue-card">
+            <div class="vp-top">
+              <span class="vp-name" id="vp-name">&#127967; Wankhede Stadium, Mumbai</span>
+              <span class="vp-tag chase" id="vp-tag">DEW &middot; CHASING FAVORED</span>
+            </div>
+            <p class="vp-note" id="vp-note">Heavy evening dew skids onto the bat &mdash; captains love chasing here.</p>
+          </div>
+
           <div class="coin-stage">
             <div class="coin-3d" id="toss-coin">
               <div class="coin-face heads">
@@ -402,6 +410,7 @@
     <section id="view-sim" class="view">
       <div class="sim-wrap">
         <div class="sim-inning-pill" id="sim-inning-pill">1ST INNINGS &middot; LIVE</div>
+        <div class="sim-venue-line hidden" id="sim-venue-line"></div>
         <div class="impact-banner hidden" id="impact-banner">SIX!</div>
         <div class="sim-scoreboard">
           <div class="sim-top-row">
@@ -551,6 +560,6 @@
   </div>
 
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js?v=stats2"></script>
+  <script src="/app.js?v=venue1"></script>
 </body>
 </html>
