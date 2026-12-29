@@ -496,14 +496,17 @@ function syncOnlineView() {
   if (!room) return;
 
   if (room.status === "waiting") {
+    const isRandom = room.mode === "random";
     $("#lobby-code").textContent = room.code;
-    $("#lobby-kicker").textContent = room.mode === "random" ? "SEARCHING FOR RANDOM OPPONENT" : "PRIVATE ROOM LOBBY";
+    $("#lobby-kicker").textContent = isRandom ? "SEARCHING FOR RANDOM OPPONENT" : "PRIVATE ROOM LOBBY";
     $("#lobby-status").textContent =
-      room.mode === "random" ? "Waiting in random matchmaking queue..." : "Waiting for your friend to join...";
+      isRandom ? "Waiting for a 2nd real player to join..." : "Waiting for your friend to join...";
     $("#lobby-hint").textContent =
-      room.mode === "random"
-        ? "Open another browser tab to test 1v1 instantly, or invite a friend with this code!"
+      isRandom
+        ? "Match starts automatically the instant another player joins — share the code if you want a friend in faster!"
         : "Share this room code or link with your friend to start your SquadX 1v1 Battle!";
+    const botBtn = $("#btn-lobby-bot");
+    if (botBtn) botBtn.classList.toggle("hidden", isRandom);
     switchView("lobby");
     return;
   }
@@ -610,7 +613,12 @@ async function addBotToRoom() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ player_token: state.myToken }),
     });
-    state.room = await res.json();
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Could not add bot");
+      return;
+    }
+    state.room = data;
     syncOnlineView();
   } catch (err) {
     showToast("Could not add bot");
