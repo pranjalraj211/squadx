@@ -737,6 +737,90 @@ MODEL_V2: dict[int, dict[str, list[float]]] = {
 
 _PHASE_CACHE: dict[str, dict[str, float]] = {}
 
+# Authentic IPL venues & pitch tendencies (applied cleanly as additive log-odds adjustments)
+IPL_VENUES: list[dict[str, Any]] = [
+    {
+        "id": "wankhede",
+        "name": "Wankhede Stadium, Mumbai",
+        "short": "Wankhede · Mumbai",
+        "tag": "DEW · CHASING FAVORED",
+        "tag_kind": "chase",
+        "note": "Heavy evening dew skids onto the bat — captains love chasing here.",
+        "dot": -0.06, "four": 0.08, "six": 0.12, "wkt": 0.00,
+        "chase_dot": -0.05, "chase_wkt": -0.05, "chase_six": 0.04,
+    },
+    {
+        "id": "chepauk",
+        "name": "MA Chidambaram Stadium, Chennai",
+        "short": "Chepauk · Chennai",
+        "tag": "DEFEND · BAT 1ST FAVORED",
+        "tag_kind": "defend",
+        "note": "Dry surface grips & slows in the 2nd innings — batting 1st is gold.",
+        "dot": 0.12, "four": -0.08, "six": -0.10, "wkt": 0.06,
+        "chase_dot": 0.07, "chase_wkt": 0.06, "chase_six": -0.04,
+    },
+    {
+        "id": "chinnaswamy",
+        "name": "M. Chinnaswamy Stadium, Bengaluru",
+        "short": "Chinnaswamy · Bengaluru",
+        "tag": "ROAD · HIGH SCORING",
+        "tag_kind": "high",
+        "note": "Short boundaries & flat deck — expect 200+ totals and six-fests.",
+        "dot": -0.14, "four": 0.12, "six": 0.20, "wkt": -0.02,
+        "chase_dot": -0.02, "chase_wkt": -0.03, "chase_six": 0.03,
+    },
+    {
+        "id": "eden",
+        "name": "Eden Gardens, Kolkata",
+        "short": "Eden Gardens · Kolkata",
+        "tag": "BALANCED · TRUE CARRY",
+        "tag_kind": "balanced",
+        "note": "Good bounce & carry for both bat and ball — back your team strength.",
+        "dot": -0.01, "four": 0.04, "six": 0.03, "wkt": 0.01,
+        "chase_dot": 0.00, "chase_wkt": 0.00, "chase_six": 0.00,
+    },
+    {
+        "id": "ahmedabad",
+        "name": "Narendra Modi Stadium, Ahmedabad",
+        "short": "Ahmedabad · Motera",
+        "tag": "DEFEND · BIG BOUNDARIES",
+        "tag_kind": "defend",
+        "note": "Large square boundaries reward tight bowling & defending totals.",
+        "dot": 0.05, "four": -0.03, "six": -0.08, "wkt": 0.02,
+        "chase_dot": 0.05, "chase_wkt": 0.04, "chase_six": -0.03,
+    },
+    {
+        "id": "hyderabad",
+        "name": "Rajiv Gandhi Stadium, Hyderabad",
+        "short": "Uppal · Hyderabad",
+        "tag": "FLAT · POWER HITTERS",
+        "tag_kind": "high",
+        "note": "Lightning outfield & true bounce — built for aggressive batting.",
+        "dot": -0.09, "four": 0.12, "six": 0.10, "wkt": -0.02,
+        "chase_dot": -0.02, "chase_wkt": -0.02, "chase_six": 0.02,
+    },
+]
+VENUE_BY_ID: dict[str, dict[str, Any]] = {v["id"]: v for v in IPL_VENUES}
+
+
+def pick_venue(venue_id: str | None = None) -> dict[str, Any]:
+    if venue_id and venue_id in VENUE_BY_ID:
+        return dict(VENUE_BY_ID[venue_id])
+    return dict(random.choice(IPL_VENUES))
+
+
+def public_venue(venue: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not venue:
+        return None
+    return {
+        "id": venue["id"],
+        "name": venue["name"],
+        "short": venue["short"],
+        "tag": venue["tag"],
+        "tag_kind": venue["tag_kind"],
+        "note": venue["note"],
+    }
+
 
 def _get_phase_skills(player: dict[str, Any]) -> dict[str, float]:
     ps = player.get("phase_skills")
@@ -787,6 +871,7 @@ def simulate_ball(
     req_rr: float = 0.0,
     is_chase: bool = False,
     is_super_over: bool = False,
+    venue: dict[str, Any] | None = None,
 ) -> tuple[int, bool, str]:
     """
     v2 Data-Trained Multinomial Logistic Ball Simulator (Cricsheet 2008-2026).
@@ -836,6 +921,17 @@ def simulate_ball(
             + w[0] * fv[0] + w[1] * fv[1] + w[2] * fv[2]
             + w[3] * fv[3] + w[4] * fv[4] + w[5] * fv[5] + w[6] * fv[6]
         )
+
+    # Apply venue & pitch conditions (2nd-innings dew / wear included)
+    if venue:
+        logits[0] += float(venue.get("dot", 0.0))
+        logits[4] += float(venue.get("four", 0.0))
+        logits[5] += float(venue.get("six", 0.0))
+        logits[6] += float(venue.get("wkt", 0.0))
+        if is_chase and not is_super_over:
+            logits[0] += float(venue.get("chase_dot", 0.0))
+            logits[5] += float(venue.get("chase_six", 0.0))
+            logits[6] += float(venue.get("chase_wkt", 0.0))
 
     m = max(logits)
     ex = [math.exp(x - m) for x in logits]
@@ -943,6 +1039,7 @@ def simulate_innings(
     max_overs: int = 20,
     max_wkts_override: int | None = None,
     is_super_over: bool = False,
+    venue: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     captain_bonus = 2.0 if captain_id and any(p["id"] == captain_id for p in lineup) else 0.0
     if max_wkts_override is not None:
@@ -1037,6 +1134,7 @@ def simulate_innings(
                 req_rr=req_rr,
                 is_chase=(target is not None),
                 is_super_over=is_super_over,
+                venue=venue,
             )
             legal_balls += 1
             ov_now = f"{legal_balls // 6}.{legal_balls % 6}"
@@ -1231,8 +1329,10 @@ def run_h2h_match(
     bat_first: int | None = None,
     toss_text: str | None = None,
     toss_winner: int | None = None,
+    venue: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     rng = random.Random(seed)
+    active_venue = venue if (venue and "dot" in venue) else pick_venue(venue["id"] if isinstance(venue, dict) and "id" in venue else None)
     p1_bowlers = select_bowling_attack(p1_xi)
     p2_bowlers = select_bowling_attack(p2_xi)
     p1_summary = team_rating_summary(p1_xi, p1_bowlers, p1_cap)
@@ -1277,12 +1377,12 @@ def run_h2h_match(
         toss_text = f"{p1_name if toss_winner == 1 else p2_name} won the toss and elected to bat first"
 
     if bat_first == 1:
-        inn1 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=None, max_overs=max_overs)
-        inn2 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs)
+        inn1 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=None, max_overs=max_overs, venue=active_venue)
+        inn2 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs, venue=active_venue)
         bat_second = 2
     else:
-        inn1 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=None, max_overs=max_overs)
-        inn2 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs)
+        inn1 = simulate_innings(p2_name, p1_name, p2_sim_xi, p1_sim_bowlers, p2_eff_cap, rng, target=None, max_overs=max_overs, venue=active_venue)
+        inn2 = simulate_innings(p1_name, p2_name, p1_sim_xi, p2_sim_bowlers, p1_eff_cap, rng, target=inn1["score"] + 1, max_overs=max_overs, venue=active_venue)
         bat_second = 1
 
     # Strict WK forfeit override if only ONE side fulfilled the mandatory WK rule
@@ -1324,11 +1424,11 @@ def run_h2h_match(
         so_first = bat_second
         so_second = bat_first
         if so_first == 1:
-            so_inn1 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True)
-            so_inn2 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True)
+            so_inn1 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True, venue=active_venue)
+            so_inn2 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True, venue=active_venue)
         else:
-            so_inn1 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True)
-            so_inn2 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True)
+            so_inn1 = simulate_innings(p2_name, p1_name, top3_batters(p2_sim_xi), best_bowler(p1_sim_xi), p2_eff_cap, rng, target=None, max_overs=1, max_wkts_override=2, is_super_over=True, venue=active_venue)
+            so_inn2 = simulate_innings(p1_name, p2_name, top3_batters(p1_sim_xi), best_bowler(p2_sim_xi), p1_eff_cap, rng, target=so_inn1["score"] + 1, max_overs=1, max_wkts_override=2, is_super_over=True, venue=active_venue)
 
         if so_inn2["score"] > so_inn1["score"]:
             winner_slot = so_second
@@ -1412,6 +1512,7 @@ def run_h2h_match(
         "p2_ratings": p2_summary,
         "wk_rule_triggered": wk_reason is not None,
         "bat_first": bat_first,
+        "venue": public_venue(active_venue),
         "innings1": inn1,
         "innings2": inn2,
         "super_over": super_over,
@@ -1489,6 +1590,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
         ),
         "last_pick": room.get("last_pick"),
         "toss": room.get("toss"),
+        "venue": public_venue(room.get("venue")),
         "draft_toss": room.get("draft_toss"),
         "draft_toss_text": room.get("draft_toss_text"),
         "match_result": room.get("match_result"),
@@ -1540,6 +1642,8 @@ def maybe_finish_match(room: dict[str, Any]) -> None:
             p2["captain_id"] = p2["slots"][0]["id"]
         room["current_squad"] = None
         room["status"] = "toss"
+        venue = pick_venue()
+        room["venue"] = venue
         room["toss"] = {
             "phase": "match",
             "caller": random.choice([1, 2]) if not room["players"][2]["is_bot"] else 1,
@@ -1547,6 +1651,7 @@ def maybe_finish_match(room: dict[str, Any]) -> None:
             "coin": None,
             "winner": None,
             "choice": None,
+            "venue": public_venue(venue),
         }
 
 
@@ -1706,6 +1811,10 @@ class IPLHandler(BaseHTTPRequestHandler):
                         self._send_json({"error": "Invalid stats key"}, 403)
                         return
                     self._send_json(build_full_stats(conn))
+                    return
+
+                if path == "/api/venues":
+                    self._send_json({"venues": [public_venue(v) for v in IPL_VENUES]})
                     return
 
                 if path == "/api/squad-meta":
@@ -2082,6 +2191,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                         bat_first=bat_first,
                                         toss_winner=winner,
                                         toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
+                                        venue=room.get("venue"),
                                     )
                                     record_event(
                                         conn,
@@ -2143,6 +2253,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 bat_first=bat_first,
                                 toss_winner=pnum,
                                 toss_text=f"{w_name} won the toss ({t['coin'].upper()}) and elected to {choice} first",
+                                venue=room.get("venue"),
                             )
                             record_event(
                                 conn,
@@ -2279,6 +2390,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                     h1 = hydrate(p1_xi)
                     h2 = hydrate(p2_xi)
                     seed = int(body["seed"]) if body.get("seed") is not None else None
+                    req_venue = pick_venue(str(body.get("venue_id"))) if body.get("venue_id") else pick_venue()
                     result = run_h2h_match(
                         p1_name, h1, body.get("p1_captain_id"),
                         p2_name, h2, body.get("p2_captain_id"),
@@ -2286,6 +2398,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                         seed=seed,
                         bat_first=int(body["bat_first"]) if body.get("bat_first") in (1, 2) else None,
                         toss_text=str(body["toss_text"]) if body.get("toss_text") else None,
+                        venue=req_venue,
                     )
                     record_event(
                         conn,
