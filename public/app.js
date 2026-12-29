@@ -109,6 +109,7 @@ function switchView(name) {
   $$(".view").forEach((v) => v.classList.remove("active"));
   $(`#view-${name}`).classList.add("active");
   window.scrollTo({ top: 0, behavior: "smooth" });
+  if (typeof sendAnalyticsPing === "function") sendAnalyticsPing(name, false);
 }
 
 function stopPolling() {
@@ -131,6 +132,7 @@ async function init() {
   if (saved) $("#input-player-name").value = saved;
 
   bindEvents();
+  startAnalyticsHeartbeat();
   try {
     const res = await fetch("/api/squad-meta");
     if (!res.ok) throw new Error("API error");
@@ -1762,6 +1764,63 @@ async function openExplorerModal() {
   let t;
   $("#exp-search").oninput = (e) => { clearTimeout(t); t = setTimeout(() => load(e.target.value.trim()), 180); };
   load();
+}
+
+/* ---------- Lightweight Anonymous Real-Time Presence Heartbeat ---------- */
+const SID_KEY = "squadx_sid_v1";
+let _analyticsSid = null;
+let _analyticsView = "home";
+let _analyticsTimer = null;
+
+function getAnalyticsSid() {
+  if (_analyticsSid) return _analyticsSid;
+  try {
+    let sid = sessionStorage.getItem(SID_KEY);
+    if (!sid) {
+      sid = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 20)
+        : `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem(SID_KEY, sid);
+    }
+    _analyticsSid = sid;
+  } catch {
+    _analyticsSid = `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  }
+  return _analyticsSid;
+}
+
+function sendAnalyticsPing(viewName = null, isFirst = false) {
+  if (viewName) _analyticsView = viewName;
+  if (document.hidden && !isFirst) return;
+  const device = window.innerWidth <= 780 ? "mobile" : "desktop";
+  fetch("/api/ping", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sid: getAnalyticsSid(),
+      view: _analyticsView,
+      device,
+      first: Boolean(isFirst),
+    }),
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      if (!d) return;
+      const el = $("#topbar-online");
+      if (el && typeof d.online_now === "number") {
+        el.textContent = `${d.online_now} ONLINE · LIVE 1v1 DRAFT · 2008–2026`;
+      }
+    })
+    .catch(() => {});
+}
+
+function startAnalyticsHeartbeat() {
+  sendAnalyticsPing("home", true);
+  clearInterval(_analyticsTimer);
+  _analyticsTimer = setInterval(() => sendAnalyticsPing(null, false), 20000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) sendAnalyticsPing(null, false);
+  });
 }
 
 init();
