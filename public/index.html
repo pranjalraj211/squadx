@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=stats2" />
 </head>
 <body>
   <!-- New SquadX Broadcast Layout + Classic Floodlit Stadium Cricket Palette -->
@@ -35,10 +35,11 @@
       <span class="wm-ball"></span>
       <span class="wm-main">SQUAD</span><span class="wm-x">X</span>
     </button>
-    <div class="topbar-ticker">
-      <span class="live-dot"></span>
-      <span id="topbar-online">LIVE 1v1 DRAFT &middot; 2008&ndash;2026</span>
-    </div>
+    <a class="topbar-ticker" href="/stats" title="Open Real-Time Stats Dashboard">
+      <span class="live-dot online"></span>
+      <span id="topbar-online">0 LIVE</span>
+      <span class="ticker-desktop">&middot; 1v1 DRAFT &middot; 2008&ndash;2026</span>
+    </a>
     <div class="topbar-actions">
       <button class="top-cta" id="btn-top-play">PLAY NOW</button>
       <button class="icon-btn" id="btn-sound" title="Toggle Cricket Sound Effects" aria-label="Toggle sound">
@@ -212,7 +213,7 @@
 
         <footer class="footer">
           <div class="footer-brand">SQUAD<span>X</span></div>
-          <p class="footer-note">Powered by Cricsheet IPL ball-by-ball data (2008&ndash;2026) &middot; Calibrated across 1,152 real 20-over matches.</p>
+          <p class="footer-note">Powered by Cricsheet IPL ball-by-ball data (2008&ndash;2026) &middot; Calibrated across 1,152 real 20-over matches. <a href="/stats" class="stats-inline-link">Live Stats &rarr;</a></p>
         </footer>
       </div>
     </section>
@@ -531,6 +532,7 @@
       <button data-nav="explorer">All 809 Players</button>
       <button data-nav="howto">Match Rules</button>
       <button data-nav="ratings">Ratings Guide</button>
+      <button data-nav="stats">&#128202; Live Stats Dashboard</button>
     </nav>
     <div class="drawer-foot">
       <p>SquadX &middot; IPL 2008&ndash;2026 &middot; Cricsheet data.</p>
@@ -549,6 +551,6 @@
   </div>
 
   <div class="toast hidden" id="toast"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=stats2"></script>
 </body>
 </html>
