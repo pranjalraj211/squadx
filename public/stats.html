@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SquadX · Real-Time Analytics</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Inter:wght@400;500;600;700;800&family=Teko:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #050a07;
+      --surface: rgba(9, 27, 17, 0.92);
+      --gold: #e9b949;
+      --bright: #f8d888;
+      --cream: #efe9d6;
+      --muted: #8fae96;
+      --green: #34d399;
+      --red: #e04652;
+      --border: rgba(233, 185, 73, 0.25);
+      --border-strong: rgba(233, 185, 73, 0.56);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      font-family: 'Inter', -apple-system, sans-serif;
+      color: var(--cream);
+      background:
+        repeating-linear-gradient(90deg, rgba(255,255,255,0.018) 0 56px, rgba(0,0,0,0.045) 56px 112px),
+        radial-gradient(ellipse at 50% 0%, #1d643b 0%, #0d301d 48%, #050a07 100%);
+      padding-bottom: 48px;
+    }
+    .topbar {
+      height: 58px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between;
+      background: rgba(5, 13, 8, 0.88); backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10;
+    }
+    .brand { font-family: 'Chakra Petch', sans-serif; font-size: 20px; font-weight: 700; color: var(--cream); text-decoration: none; }
+    .brand span { color: var(--gold); }
+    .top-right { display: flex; align-items: center; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; color: var(--muted); }
+    .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 1.3s ease-in-out infinite; display: inline-block; }
+    @keyframes pulse { 0%,100%{opacity:0.45} 50%{opacity:1} }
+    .play-link {
+      background: linear-gradient(135deg, var(--bright), var(--gold)); color: #07150c;
+      padding: 6px 13px; border-radius: 8px; text-decoration: none; font-family: 'Chakra Petch', sans-serif;
+      font-size: 11.5px; font-weight: 700;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 24px 16px; }
+    .head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 18px; }
+    .head h1 { font-family: 'Chakra Petch', sans-serif; font-size: clamp(22px, 4vw, 30px); }
+    .head small { color: var(--muted); font-size: 12px; }
+    .hero-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      box-shadow: 0 16px 40px rgba(0,0,0,0.45);
+    }
+    .card.highlight { border-color: var(--border-strong); border-top: 3px solid var(--green); }
+    .card.gold { border-top: 3px solid var(--gold); }
+    .lbl { font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: var(--muted); margin-bottom: 6px; text-transform: uppercase; }
+    .big { font-family: 'Teko', sans-serif; font-size: 52px; line-height: 0.92; color: var(--cream); }
+    .big.green { color: var(--green); }
+    .big.gold { color: var(--bright); }
+    .sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+    .split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 18px; }
+    @media (max-width: 720px) { .split { grid-template-columns: 1fr; } }
+    .sec-title { font-family: 'Chakra Petch', sans-serif; font-size: 13px; letter-spacing: 0.12em; color: var(--gold); margin-bottom: 10px; }
+    .kv-list { display: grid; gap: 7px; }
+    .kv { display: flex; justify-content: space-between; font-size: 13px; padding: 5px 0; border-bottom: 1px solid rgba(255,255,255,0.06); }
+    .kv:last-child { border-bottom: none; }
+    .kv strong { font-family: 'Teko', sans-serif; font-size: 22px; line-height: 1; color: var(--bright); }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+    .pill {
+      font-size: 11.5px; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+      background: rgba(233,185,73,0.12); border: 1px solid var(--border); color: var(--cream);
+    }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; font-size: 10px; letter-spacing: 0.12em; color: var(--muted); padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    td { padding: 9px 6px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .num { text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }
+    .err { color: var(--red); font-weight: 700; padding: 12px; text-align: center; }
+    .foot { margin-top: 16px; text-align: center; font-size: 11.5px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">SQUAD<span>X</span> &middot; LIVE STATS</a>
+    <div class="top-right">
+      <span class="live-dot"></span>
+      <span id="refresh-label">AUTO-REFRESH 10S</span>
+      <a class="play-link" href="/">PLAY &rarr;</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="head">
+      <h1>REAL-TIME USAGE</h1>
+      <small id="updated-at">Loading...</small>
+    </div>
+
+    <div id="err-box" class="card err" style="display:none;margin-bottom:14px"></div>
+
+    <div class="hero-grid">
+      <div class="card highlight">
+        <div class="lbl">Online Right Now</div>
+        <div class="big green" id="online-now">-</div>
+        <div class="sub">Active in last 60s</div>
+      </div>
+      <div class="card gold">
+        <div class="lbl">Peak Online</div>
+        <div class="big gold" id="peak-today">-</div>
+        <div class="sub">All-time peak: <span id="peak-all">-</span></div>
+      </div>
+      <div class="card gold">
+        <div class="lbl">Active Rooms</div>
+        <div class="big" id="rooms-live">-</div>
+        <div class="sub" id="rooms-sub">Live matches &amp; lobbies</div>
+      </div>
+      <div class="card gold">
+        <div class="lbl">Matches Today</div>
+        <div class="big" id="matches-today">-</div>
+        <div class="sub">All-time: <span id="matches-all">-</span></div>
+      </div>
+    </div>
+
+    <div class="split">
+      <div class="card">
+        <div class="sec-title">TODAY'S ACTIVITY (IST)</div>
+        <div class="kv-list" id="today-list"></div>
+      </div>
+      <div class="card">
+        <div class="sec-title">ALL-TIME &amp; LIVE BREAKDOWN</div>
+        <div class="kv-list" id="alltime-list"></div>
+        <div class="lbl" style="margin-top:12px">Active Screens Now</div>
+        <div class="pill-row" id="views-pills"><span class="pill">None right now</span></div>
+        <div class="lbl" style="margin-top:10px">Active Devices &amp; Room Phases</div>
+        <div class="pill-row" id="dev-pills"><span class="pill">None right now</span></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="sec-title">LAST 7 DAYS (PERSISTED IN SQLITE)</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>DATE (IST)</th>
+              <th class="num">UNIQUE</th>
+              <th class="num">VIEWS</th>
+              <th class="num">PEAK</th>
+              <th class="num">ROOMS</th>
+              <th class="num">MATCHES</th>
+              <th class="num">SUPER OVERS</th>
+            </tr>
+          </thead>
+          <tbody id="days-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="foot" id="uptime-foot">Uptime: -</div>
+  </main>
+
+  <script>
+    const qs = new URLSearchParams(window.location.search);
+    const key = qs.get("key") || "";
+    const apiUrl = key ? `/api/stats?key=${encodeURIComponent(key)}` : "/api/stats";
+
+    function fmtUptime(sec) {
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return `${d ? d + "d " : ""}${h}h ${m}m`;
+    }
+
+    function renderKv(id, rows) {
+      document.getElementById(id).innerHTML = rows
+        .map(([k, v]) => `<div class="kv"><span>${k}</span><strong>${v}</strong></div>`)
+        .join("");
+    }
+
+    function renderPills(id, entries, emptyText) {
+      const el = document.getElementById(id);
+      if (!entries.length) {
+        el.innerHTML = `<span class="pill">${emptyText}</span>`;
+        return;
+      }
+      el.innerHTML = entries.map(([k, v]) => `<span class="pill">${k.toUpperCase()}: ${v}</span>`).join("");
+    }
+
+    async function loadStats() {
+      const errBox = document.getElementById("err-box");
+      try {
+        const res = await fetch(apiUrl, { cache: "no-store" });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || "Could not load stats");
+        errBox.style.display = "none";
+
+        document.getElementById("online-now").textContent = d.online_now;
+        document.getElementById("peak-today").textContent = d.peak_online_today;
+        document.getElementById("peak-all").textContent = d.peak_online_all_time;
+        document.getElementById("rooms-live").textContent = d.rooms_live.total;
+        document.getElementById("rooms-sub").textContent =
+          `${d.rooms_live.drafting} drafting · ${d.rooms_live.waiting} waiting · ${d.rooms_live.toss + d.rooms_live.draft_toss} toss`;
+        document.getElementById("matches-today").textContent = d.today.matches_completed;
+        document.getElementById("matches-all").textContent = d.all_time.matches_completed;
+
+        renderKv("today-list", [
+          ["Unique Visitors", d.today.unique_visitors],
+          ["Page Views", d.today.page_views],
+          ["Rooms Created", d.today.rooms_created],
+          ["Random Matchmaking", d.today.rooms_random],
+          ["Private Friend Rooms", d.today.rooms_private],
+          ["AI Bot Matches", d.today.rooms_bot],
+          ["Pass & Play Completed", d.today.local_matches],
+          ["Super Overs", d.today.super_overs],
+        ]);
+
+        renderKv("alltime-list", [
+          ["Unique Visitor-Days", d.all_time.unique_visitors],
+          ["Total Page Views", d.all_time.page_views],
+          ["Total Rooms Created", d.all_time.rooms_created],
+          ["Total Matches Completed", d.all_time.matches_completed],
+          ["Total Super Overs", d.all_time.super_overs],
+        ]);
+
+        renderPills("views-pills", Object.entries(d.views_active || {}), "No active tabs");
+        const devEntries = Object.entries(d.devices_active || {});
+        const roomEntries = Object.entries(d.rooms_live || {}).filter(([k, v]) => k !== "total" && v > 0);
+        renderPills("dev-pills", [...devEntries, ...roomEntries], "Idle");
+
+        const tbody = document.getElementById("days-body");
+        tbody.innerHTML = (d.last_7_days || []).length
+          ? d.last_7_days.map((r) => `
+              <tr>
+                <td>${r.day}</td>
+                <td class="num">${r.unique_visitors}</td>
+                <td class="num">${r.page_views}</td>
+                <td class="num">${r.peak_online}</td>
+                <td class="num">${r.rooms_created}</td>
+                <td class="num">${r.matches_completed}</td>
+                <td class="num">${r.super_overs}</td>
+              </tr>`).join("")
+          : `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:14px">Waiting for first tracked visit...</td></tr>`;
+
+        document.getElementById("updated-at").textContent = `Updated: ${d.updated_at} IST`;
+        document.getElementById("uptime-foot").textContent = `Server uptime: ${fmtUptime(d.server_uptime_sec)} · Anonymous session IDs only (no IPs stored)`;
+      } catch (err) {
+        errBox.style.display = "block";
+        errBox.textContent = err.message;
+      }
+    }
+
+    loadStats();
+    setInterval(loadStats, 10000);
+  </script>
+</body>
+</html>
