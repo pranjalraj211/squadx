@@ -2108,6 +2108,8 @@ class IPLHandler(BaseHTTPRequestHandler):
                             room = ROOMS.get(cand_code)
                             if not room or room["status"] != "waiting" or 2 in room["players"]:
                                 continue
+                            if caller_sid and room["players"][1].get("sid") == caller_sid:
+                                continue
                             if now - room["players"][1].get("last_seen", 0) > 20.0:
                                 ROOMS.pop(cand_code, None)
                                 continue
@@ -2249,6 +2251,9 @@ class IPLHandler(BaseHTTPRequestHandler):
                             return
 
                         if action == "add-bot":
+                            if room["mode"] == "random":
+                                self._send_json({"error": "Random matchmaking only starts when 2 real players join. Use Practice vs AI Bot from Home instead."}, 400)
+                                return
                             if 2 in room["players"]:
                                 self._send_json(serialize_room(room))
                                 return
@@ -2293,6 +2298,9 @@ class IPLHandler(BaseHTTPRequestHandler):
                             return
 
                         if action == "toss-call":
+                            if 2 not in room["players"]:
+                                self._send_json({"error": "Waiting for Player 2 to join!"}, 400)
+                                return
                             if room["status"] not in ("draft_toss", "toss") or not room.get("toss"):
                                 self._send_json({"error": "Not in toss phase"}, 400)
                                 return
@@ -2423,6 +2431,10 @@ class IPLHandler(BaseHTTPRequestHandler):
 
                         if room["status"] != "drafting":
                             self._send_json({"error": "Draft is not active"}, 400)
+                            return
+
+                        if 2 not in room["players"]:
+                            self._send_json({"error": "Waiting for Player 2 to join!"}, 400)
                             return
 
                         if room["turn"] != pnum:
