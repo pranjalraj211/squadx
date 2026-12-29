@@ -27,6 +27,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -98,6 +99,245 @@ ROOM_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOMS_LOCK = threading.Lock()
 ROOMS: dict[str, dict[str, Any]] = {}
 MATCH_QUEUE: list[str] = []
+
+# ==================== REAL-TIME USER & GAMEPLAY ANALYTICS ====================
+
+SERVER_STARTED_AT = time.time()
+ONLINE_TTL_SEC = 60.0
+ANALYTICS_LOCK = threading.Lock()
+ANALYTICS_READY = False
+PEAK_ONLINE_ALL_TIME = 0
+ONLINE_SESSIONS: dict[str, dict[str, Any]] = {}  # sid -> {last_seen, view, device}
+ALLOWED_ANALYTICS_COLS = {
+    "page_views",
+    "rooms_created",
+    "rooms_private",
+    "rooms_random",
+    "rooms_bot",
+    "local_matches",
+    "matches_completed",
+    "super_overs",
+}
+ALLOWED_VIEWS = {"home", "lobby", "draft", "toss", "sim", "result"}
+ALLOWED_DEVICES = {"mobile", "desktop"}
+
+
+def today_key() -> str:
+    # IST (UTC+5:30) day key matches the Indian cricket audience cleanly
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+
+
+def init_analytics(conn: sqlite3.Connection) -> None:
+    global ANALYTICS_READY, PEAK_ONLINE_ALL_TIME
+    if ANALYTICS_READY:
+        return
+    with ANALYTICS_LOCK:
+        if ANALYTICS_READY:
+            return
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS analytics_daily (
+                day TEXT PRIMARY KEY,
+                page_views INTEGER DEFAULT 0,
+                unique_visitors INTEGER DEFAULT 0,
+                peak_online INTEGER DEFAULT 0,
+                rooms_created INTEGER DEFAULT 0,
+                rooms_private INTEGER DEFAULT 0,
+                rooms_random INTEGER DEFAULT 0,
+                rooms_bot INTEGER DEFAULT 0,
+                local_matches INTEGER DEFAULT 0,
+                matches_completed INTEGER DEFAULT 0,
+                super_overs INTEGER DEFAULT 0
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS analytics_visitors (
+                day TEXT NOT NULL,
+                sid TEXT NOT NULL,
+                PRIMARY KEY (day, sid)
+            )
+            """
+        )
+        cutoff = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=14)).strftime("%Y-%m-%d")
+        conn.execute("DELETE FROM analytics_visitors WHERE day < ?", (cutoff,))
+        row = conn.execute("SELECT COALESCE(MAX(peak_online), 0) AS p FROM analytics_daily").fetchone()
+        PEAK_ONLINE_ALL_TIME = int(row["p"]) if row else 0
+        conn.commit()
+        ANALYTICS_READY = True
+
+
+def _ensure_day_row(conn: sqlite3.Connection, day: str) -> None:
+    conn.execute("INSERT OR IGNORE INTO analytics_daily (day) VALUES (?)", (day,))
+
+
+def _prune_online_locked(now: float) -> None:
+    stale = [sid for sid, info in ONLINE_SESSIONS.items() if now - info["last_seen"] > ONLINE_TTL_SEC]
+    for sid in stale:
+        ONLINE_SESSIONS.pop(sid, None)
+
+
+def record_event(conn: sqlite3.Connection, *metrics: str) -> None:
+    valid = [m for m in metrics if m in ALLOWED_ANALYTICS_COLS]
+    if not valid:
+        return
+    init_analytics(conn)
+    day = today_key()
+    with ANALYTICS_LOCK:
+        _ensure_day_row(conn, day)
+        set_sql = ", ".join(f"{col} = {col} + 1" for col in valid)
+        conn.execute(f"UPDATE analytics_daily SET {set_sql} WHERE day = ?", (day,))
+        conn.commit()
+
+
+def record_ping(
+    conn: sqlite3.Connection,
+    sid: str,
+    view: str = "home",
+    device: str = "desktop",
+    is_first: bool = False,
+) -> dict[str, Any]:
+    global PEAK_ONLINE_ALL_TIME
+    init_analytics(conn)
+    clean_sid = re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:40]
+    clean_view = view if view in ALLOWED_VIEWS else "home"
+    clean_dev = device if device in ALLOWED_DEVICES else "desktop"
+    now = time.time()
+    day = today_key()
+    with ANALYTICS_LOCK:
+        if clean_sid:
+            ONLINE_SESSIONS[clean_sid] = {"last_seen": now, "view": clean_view, "device": clean_dev}
+        _prune_online_locked(now)
+        online_now = len(ONLINE_SESSIONS)
+        if online_now > PEAK_ONLINE_ALL_TIME:
+            PEAK_ONLINE_ALL_TIME = online_now
+        _ensure_day_row(conn, day)
+        if clean_sid:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO analytics_visitors (day, sid) VALUES (?, ?)",
+                (day, clean_sid),
+            )
+            if cur.rowcount > 0:
+                conn.execute(
+                    "UPDATE analytics_daily SET unique_visitors = unique_visitors + 1 WHERE day = ?",
+                    (day,),
+                )
+        if is_first:
+            conn.execute(
+                "UPDATE analytics_daily SET page_views = page_views + 1 WHERE day = ?",
+                (day,),
+            )
+        conn.execute(
+            "UPDATE analytics_daily SET peak_online = MAX(peak_online, ?) WHERE day = ?",
+            (online_now, day),
+        )
+        conn.commit()
+    return build_live_summary(conn)
+
+
+def build_live_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    init_analytics(conn)
+    now = time.time()
+    day = today_key()
+    with ANALYTICS_LOCK:
+        _prune_online_locked(now)
+        online_now = len(ONLINE_SESSIONS)
+        peak_all = PEAK_ONLINE_ALL_TIME
+    with ROOMS_LOCK:
+        active_rooms = len(ROOMS)
+    today_row = conn.execute(
+        "SELECT COALESCE(matches_completed, 0) AS m FROM analytics_daily WHERE day = ?", (day,)
+    ).fetchone()
+    total_row = conn.execute(
+        "SELECT COALESCE(SUM(matches_completed), 0) AS m FROM analytics_daily"
+    ).fetchone()
+    return {
+        "online_now": online_now,
+        "peak_online": peak_all,
+        "active_rooms": active_rooms,
+        "matches_today": int(today_row["m"]) if today_row else 0,
+        "total_matches_played": int(total_row["m"]) if total_row else 0,
+    }
+
+
+def build_full_stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    init_analytics(conn)
+    now = time.time()
+    day = today_key()
+    with ANALYTICS_LOCK:
+        _prune_online_locked(now)
+        online_now = len(ONLINE_SESSIONS)
+        peak_all = PEAK_ONLINE_ALL_TIME
+        views_active: dict[str, int] = {}
+        devices_active: dict[str, int] = {}
+        for info in ONLINE_SESSIONS.values():
+            views_active[info["view"]] = views_active.get(info["view"], 0) + 1
+            devices_active[info["device"]] = devices_active.get(info["device"], 0) + 1
+
+    rooms_by_status: dict[str, int] = {
+        "waiting": 0,
+        "draft_toss": 0,
+        "drafting": 0,
+        "toss": 0,
+        "completed": 0,
+    }
+    with ROOMS_LOCK:
+        cleanup_old_rooms()
+        for r in ROOMS.values():
+            st = str(r.get("status", "waiting"))
+            rooms_by_status[st] = rooms_by_status.get(st, 0) + 1
+        total_rooms_live = len(ROOMS)
+
+    empty_day = {
+        "day": day,
+        "page_views": 0,
+        "unique_visitors": 0,
+        "peak_online": 0,
+        "rooms_created": 0,
+        "rooms_private": 0,
+        "rooms_random": 0,
+        "rooms_bot": 0,
+        "local_matches": 0,
+        "matches_completed": 0,
+        "super_overs": 0,
+    }
+    t_row = conn.execute("SELECT * FROM analytics_daily WHERE day = ?", (day,)).fetchone()
+    today_stats = dict(t_row) if t_row else empty_day
+
+    all_row = conn.execute(
+        """
+        SELECT
+            COALESCE(SUM(page_views), 0) AS page_views,
+            COALESCE(SUM(unique_visitors), 0) AS unique_visitors,
+            COALESCE(MAX(peak_online), 0) AS peak_online,
+            COALESCE(SUM(rooms_created), 0) AS rooms_created,
+            COALESCE(SUM(rooms_private), 0) AS rooms_private,
+            COALESCE(SUM(rooms_random), 0) AS rooms_random,
+            COALESCE(SUM(rooms_bot), 0) AS rooms_bot,
+            COALESCE(SUM(local_matches), 0) AS local_matches,
+            COALESCE(SUM(matches_completed), 0) AS matches_completed,
+            COALESCE(SUM(super_overs), 0) AS super_overs
+        FROM analytics_daily
+        """
+    ).fetchone()
+    last7_rows = conn.execute(
+        "SELECT * FROM analytics_daily ORDER BY day DESC LIMIT 7"
+    ).fetchall()
+
+    return {
+        "online_now": online_now,
+        "peak_online_today": int(today_stats.get("peak_online", 0)),
+        "peak_online_all_time": peak_all,
+        "views_active": views_active,
+        "devices_active": devices_active,
+        "rooms_live": {"total": total_rooms_live, **rooms_by_status},
+        "today": today_stats,
+        "all_time": dict(all_row) if all_row else {},
+        "last_7_days": [dict(r) for r in last7_rows],
+        "server_uptime_sec": int(now - SERVER_STARTED_AT),
+        "updated_at": datetime.now(timezone(timedelta(hours=5, minutes=30))).isoformat(timespec="seconds"),
+    }
 
 
 def get_conn() -> sqlite3.Connection:
@@ -1253,7 +1493,9 @@ class IPLHandler(BaseHTTPRequestHandler):
         if not str(target).startswith(str(public_root)):
             return False
         if not target.is_file():
-            if "." not in clean and (PUBLIC_DIR / "index.html").is_file():
+            if clean == "stats" and (PUBLIC_DIR / "stats.html").is_file():
+                target = PUBLIC_DIR / "stats.html"
+            elif "." not in clean and (PUBLIC_DIR / "index.html").is_file():
                 target = PUBLIC_DIR / "index.html"
             else:
                 return False
@@ -1288,9 +1530,20 @@ class IPLHandler(BaseHTTPRequestHandler):
                 if path == "/api/health":
                     rows = conn.execute("SELECT key, value FROM metadata").fetchall()
                     meta = {r["key"]: json.loads(r["value"]) for r in rows}
-                    with ROOMS_LOCK:
-                        active_rooms = len(ROOMS)
-                    self._send_json({"status": "ok", "active_rooms": active_rooms, **meta})
+                    live = build_live_summary(conn)
+                    self._send_json({"status": "ok", **live, **meta})
+                    return
+
+                if path == "/api/live":
+                    self._send_json(build_live_summary(conn))
+                    return
+
+                if path == "/api/stats":
+                    req_key = os.environ.get("STATS_KEY", "").strip()
+                    if req_key and params.get("key", [""])[0] != req_key:
+                        self._send_json({"error": "Invalid stats key"}, 403)
+                        return
+                    self._send_json(build_full_stats(conn))
                     return
 
                 if path == "/api/squad-meta":
@@ -1423,6 +1676,18 @@ class IPLHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
             with get_conn() as conn:
+                # ---- REAL-TIME HEARTBEAT PING ----
+                if path == "/api/ping":
+                    res = record_ping(
+                        conn,
+                        sid=str(body.get("sid", "")),
+                        view=str(body.get("view", "home")).lower(),
+                        device=str(body.get("device", "desktop")).lower(),
+                        is_first=bool(body.get("first", False)),
+                    )
+                    self._send_json(res)
+                    return
+
                 # ---- CREATE PRIVATE / BOT ROOM ----
                 if path == "/api/rooms/create":
                     mode = str(body.get("mode", "private")).lower()
@@ -1449,6 +1714,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                             room["players"][2] = p2
                             start_draft_toss(room)
                         ROOMS[code] = room
+                        record_event(conn, "rooms_created", "rooms_bot" if mode == "bot" else "rooms_private")
                         self._send_json({
                             "code": code,
                             "player_num": 1,
@@ -1528,6 +1794,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                         }
                         ROOMS[code] = room
                         MATCH_QUEUE.append(code)
+                        record_event(conn, "rooms_created", "rooms_random")
                         self._send_json({
                             "code": code,
                             "player_num": 1,
@@ -1654,6 +1921,11 @@ class IPLHandler(BaseHTTPRequestHandler):
                                         toss_winner=winner,
                                         toss_text=f"{w_name} won the toss ({coin.upper()}) and elected to {bot_choice} first",
                                     )
+                                    record_event(
+                                        conn,
+                                        "matches_completed",
+                                        *(["super_overs"] if room["match_result"].get("super_over") else []),
+                                    )
                             self._send_json(serialize_room(room))
                             return
 
@@ -1709,6 +1981,11 @@ class IPLHandler(BaseHTTPRequestHandler):
                                 bat_first=bat_first,
                                 toss_winner=pnum,
                                 toss_text=f"{w_name} won the toss ({t['coin'].upper()}) and elected to {choice} first",
+                            )
+                            record_event(
+                                conn,
+                                "matches_completed",
+                                *(["super_overs"] if room["match_result"].get("super_over") else []),
                             )
                             room["updated_at"] = time.time()
                             self._send_json(serialize_room(room))
@@ -1848,6 +2125,12 @@ class IPLHandler(BaseHTTPRequestHandler):
                         bat_first=int(body["bat_first"]) if body.get("bat_first") in (1, 2) else None,
                         toss_text=str(body["toss_text"]) if body.get("toss_text") else None,
                     )
+                    record_event(
+                        conn,
+                        "local_matches",
+                        "matches_completed",
+                        *(["super_overs"] if result.get("super_over") else []),
+                    )
                     self._send_json(result)
                     return
 
@@ -1876,8 +2159,11 @@ def main() -> None:
     if not DB_PATH.exists():
         raise FileNotFoundError(f"{DB_PATH} not found. Run 'python3 build_db.py' first.")
 
+    with get_conn() as conn:
+        init_analytics(conn)
+
     server = ThreadingHTTPServer((args.host, args.port), IPLHandler)
-    print(f"SquadX · 1v1 XI running on http://{args.host}:{args.port}")
+    print(f"SquadX running on http://{args.host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
