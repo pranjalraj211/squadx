@@ -192,7 +192,10 @@ def init_analytics(conn: sqlite3.Connection | None = None) -> None:
                     local_matches, matches_completed, super_overs
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                ("pre-volume", 300, 100, 0, 30, 0, 0, 0, 0, 20, 0),
+                ("pre-volume", 300, 100, 11, 30, 0, 0, 0, 0, 20, 0),
+            )
+            aconn.execute(
+                "UPDATE analytics_daily SET peak_online = MAX(peak_online, 11) WHERE day = 'pre-volume'"
             )
             cutoff = (datetime.now(timezone(timedelta(hours=5, minutes=30))) - timedelta(days=30)).strftime("%Y-%m-%d")
             aconn.execute("DELETE FROM analytics_visitors WHERE day < ?", (cutoff,))
