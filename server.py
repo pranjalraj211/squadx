@@ -1578,18 +1578,24 @@ def gen_room_code() -> str:
 
 def cleanup_old_rooms() -> None:
     now = time.time()
-    stale = [c for c, r in ROOMS.items() if now - r["updated_at"] > 7200]
+    stale = [
+        c for c, r in ROOMS.items()
+        if (now - r["updated_at"] > 7200)
+        or (r["status"] == "waiting" and r["mode"] == "random" and (now - r["players"][1].get("last_seen", r["updated_at"]) > 90))
+    ]
     for c in stale:
         ROOMS.pop(c, None)
         if c in MATCH_QUEUE:
             MATCH_QUEUE.remove(c)
 
 
-def new_player_slot(name: str, is_bot: bool = False) -> dict[str, Any]:
+def new_player_slot(name: str, is_bot: bool = False, sid: str = "") -> dict[str, Any]:
     return {
         "name": name,
         "token": secrets.token_urlsafe(16),
+        "sid": re.sub(r"[^A-Za-z0-9_-]", "", str(sid or ""))[:40],
         "is_bot": is_bot,
+        "last_seen": time.time(),
         "slots": [None] * 11,
         "captain_id": None,
         "rerolls_left": 1,
@@ -1599,6 +1605,7 @@ def new_player_slot(name: str, is_bot: bool = False) -> dict[str, Any]:
 def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
     p1 = room["players"][1]
     p2 = room["players"].get(2)
+    now = time.time()
     return {
         "code": room["code"],
         "mode": room["mode"],
@@ -1609,6 +1616,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
         "p1": {
             "name": p1["name"],
             "is_bot": p1["is_bot"],
+            "idle_sec": 0 if p1["is_bot"] else max(0, int(now - p1.get("last_seen", now))),
             "slots": p1["slots"],
             "filled": sum(1 for x in p1["slots"] if x is not None),
             "overseas_count": sum(1 for x in p1["slots"] if x and x.get("is_overseas")),
@@ -1620,6 +1628,7 @@ def serialize_room(room: dict[str, Any]) -> dict[str, Any]:
             {
                 "name": p2["name"],
                 "is_bot": p2["is_bot"],
+                "idle_sec": 0 if p2["is_bot"] else max(0, int(now - p2.get("last_seen", now))),
                 "slots": p2["slots"],
                 "filled": sum(1 for x in p2["slots"] if x is not None),
                 "overseas_count": sum(1 for x in p2["slots"] if x and x.get("is_overseas")),
@@ -1874,12 +1883,17 @@ class IPLHandler(BaseHTTPRequestHandler):
 
                 if path.startswith("/api/rooms/"):
                     code = path.split("/api/rooms/", 1)[1].split("/")[0].upper()
+                    tok = params.get("token", [""])[0]
                     with ROOMS_LOCK:
                         cleanup_old_rooms()
                         room = ROOMS.get(code)
                         if not room:
                             self._send_json({"error": f"Room '{code}' not found"}, 404)
                             return
+                        if tok:
+                            snum = find_player_slot_num(room, tok)
+                            if snum is not None:
+                                room["players"][snum]["last_seen"] = time.time()
                         self._send_json(serialize_room(room))
                     return
 
@@ -2067,31 +2081,54 @@ class IPLHandler(BaseHTTPRequestHandler):
                 # ---- RANDOM MATCHMAKING QUEUE ----
                 if path == "/api/rooms/matchmake":
                     name = clean_name(body.get("player_name"), "CHALLENGER")
+                    caller_sid = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("sid", "")))[:40]
+                    now = time.time()
                     with ROOMS_LOCK:
                         cleanup_old_rooms()
-                        # Try to pair with a waiting room in the queue
+                        # Deduplicate: if this same tab already has a live waiting room, return it!
+                        if caller_sid:
+                            for existing_code in list(MATCH_QUEUE):
+                                er = ROOMS.get(existing_code)
+                                if er and er["status"] == "waiting" and er["players"][1].get("sid") == caller_sid:
+                                    er["players"][1]["last_seen"] = now
+                                    er["players"][1]["name"] = name
+                                    er["updated_at"] = now
+                                    self._send_json({
+                                        "code": existing_code,
+                                        "player_num": 1,
+                                        "player_token": er["players"][1]["token"],
+                                        "matched": False,
+                                        "room": serialize_room(er),
+                                    })
+                                    return
+
+                        # Try to pair with an ACTIVELY connected waiting room (skip ghosts idle > 20s!)
                         while MATCH_QUEUE:
                             cand_code = MATCH_QUEUE.pop(0)
                             room = ROOMS.get(cand_code)
-                            if room and room["status"] == "waiting" and 2 not in room["players"]:
-                                if name == room["players"][1]["name"]:
-                                    name = f"{name} 2"
-                                p2 = new_player_slot(name, is_bot=False)
-                                room["players"][2] = p2
-                                start_draft_toss(room)
-                                room["updated_at"] = time.time()
-                                self._send_json({
-                                    "code": cand_code,
-                                    "player_num": 2,
-                                    "player_token": p2["token"],
-                                    "matched": True,
-                                    "room": serialize_room(room),
-                                })
-                                return
+                            if not room or room["status"] != "waiting" or 2 in room["players"]:
+                                continue
+                            if now - room["players"][1].get("last_seen", 0) > 20.0:
+                                ROOMS.pop(cand_code, None)
+                                continue
+                            if name == room["players"][1]["name"]:
+                                name = f"{name} 2"
+                            p2 = new_player_slot(name, is_bot=False, sid=caller_sid)
+                            room["players"][2] = p2
+                            start_draft_toss(room)
+                            room["updated_at"] = now
+                            self._send_json({
+                                "code": cand_code,
+                                "player_num": 2,
+                                "player_token": p2["token"],
+                                "matched": True,
+                                "room": serialize_room(room),
+                            })
+                            return
 
                         # Otherwise create a waiting room and enqueue it
                         code = gen_room_code()
-                        p1 = new_player_slot(name, is_bot=False)
+                        p1 = new_player_slot(name, is_bot=False, sid=caller_sid)
                         room = {
                             "code": code,
                             "mode": "random",
@@ -2103,7 +2140,7 @@ class IPLHandler(BaseHTTPRequestHandler):
                             "current_squad": None,
                             "last_pick": None,
                             "match_result": None,
-                            "updated_at": time.time(),
+                            "updated_at": now,
                         }
                         ROOMS[code] = room
                         MATCH_QUEUE.append(code)
@@ -2132,6 +2169,84 @@ class IPLHandler(BaseHTTPRequestHandler):
                             self._send_json({"error": "Invalid player token"}, 403)
                             return
                         me = room["players"][pnum]
+                        me["last_seen"] = time.time()
+
+                        if action == "leave":
+                            if room["status"] == "waiting":
+                                ROOMS.pop(code, None)
+                                if code in MATCH_QUEUE:
+                                    MATCH_QUEUE.remove(code)
+                            else:
+                                me["last_seen"] = 0.0
+                            self._send_json({"ok": True})
+                            return
+
+                        if action == "takeover-bot":
+                            opp_num = 2 if pnum == 1 else 1
+                            opp = room["players"].get(opp_num)
+                            if not opp:
+                                self._send_json({"error": "No opponent yet"}, 400)
+                                return
+                            idle = time.time() - opp.get("last_seen", 0.0)
+                            if not opp["is_bot"] and idle < 20.0:
+                                self._send_json({"error": "Opponent is still active"}, 409)
+                                return
+                            opp["is_bot"] = True
+                            if "BOT" not in opp["name"]:
+                                opp["name"] = f"{opp['name'][:12]} BOT"
+                            # Immediately advance whatever the abandoned opponent was stalling!
+                            t = room.get("toss")
+                            if room["status"] in ("draft_toss", "toss") and t:
+                                if t["winner"] is None and t["caller"] == opp_num:
+                                    call_val = random.choice(["heads", "tails"])
+                                    coin = random.choice(["heads", "tails"])
+                                    winner = opp_num if coin == call_val else pnum
+                                    t["call"] = call_val
+                                    t["coin"] = coin
+                                    t["winner"] = winner
+                                if t["winner"] == opp_num and not t.get("choice"):
+                                    if room["status"] == "draft_toss":
+                                        bot_choice = random.choice(["first", "second"])
+                                        first_turn = opp_num if bot_choice == "first" else pnum
+                                        first_name = room["players"][first_turn]["name"]
+                                        t["choice"] = bot_choice
+                                        room["first_turn"] = first_turn
+                                        room["turn"] = first_turn
+                                        room["draft_toss"] = dict(t)
+                                        room["draft_toss_text"] = (
+                                            f"{opp['name']} won the draft toss ({t['coin'].upper()}) and elected to spin {bot_choice} "
+                                            f"({first_name} drafts #1)"
+                                        )
+                                        room["toss"] = None
+                                        room["status"] = "drafting"
+                                        if room["turn"] == opp_num:
+                                            bot_take_turn(conn, room)
+                                    else:
+                                        bot_choice = random.choice(["bat", "bowl"])
+                                        t["choice"] = bot_choice
+                                        bat_first = opp_num if bot_choice == "bat" else pnum
+                                        p1r = room["players"][1]
+                                        p2r = room["players"][2]
+                                        room["status"] = "completed"
+                                        room["match_result"] = run_h2h_match(
+                                            p1r["name"], p1r["slots"], p1r["captain_id"],
+                                            p2r["name"], p2r["slots"], p2r["captain_id"],
+                                            max_overs=20,
+                                            bat_first=bat_first,
+                                            toss_winner=opp_num,
+                                            toss_text=f"{opp['name']} won the toss ({t['coin'].upper()}) and elected to {bot_choice} first",
+                                            venue=room.get("venue"),
+                                        )
+                                        record_event(
+                                            conn,
+                                            "matches_completed",
+                                            *(["super_overs"] if room["match_result"].get("super_over") else []),
+                                        )
+                            elif room["status"] == "drafting" and room["turn"] == opp_num:
+                                bot_take_turn(conn, room)
+                            room["updated_at"] = time.time()
+                            self._send_json(serialize_room(room))
+                            return
 
                         if action == "add-bot":
                             if 2 in room["players"]:
