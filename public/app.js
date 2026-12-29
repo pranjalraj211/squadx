@@ -1097,10 +1097,27 @@ function animateCoin(side) {
   coin.classList.add(side === "heads" ? "flip-heads" : "flip-tails");
 }
 
+function renderVenuePitch(venue) {
+  const card = $("#toss-venue-card");
+  if (!card) return;
+  if (!venue) {
+    card.classList.add("hidden");
+    return;
+  }
+  $("#vp-name").textContent = `🏟️ ${venue.name}`;
+  const tagEl = $("#vp-tag");
+  tagEl.textContent = venue.tag;
+  tagEl.className = `vp-tag ${venue.tag_kind || "balanced"}`;
+  $("#vp-note").textContent = venue.note;
+  card.classList.remove("hidden");
+}
+
 function startLocalDraftToss() {
   state.local.status = "draft_toss";
+  state.local.venue = null;
   state.local.toss = { phase: "draft", caller: 1, call: null, coin: null, winner: null, choice: null };
   resetCoinVisual();
+  renderVenuePitch(null);
   $("#toss-badge").textContent = "PRE-DRAFT TOSS · WHO SPINS FIRST?";
   $("#toss-title").textContent = `${state.local.p1.name}, CALL THE COIN!`;
   $("#toss-sub").textContent = "Heads or Tails to decide who spins and picks the 1st player!";
@@ -1108,13 +1125,25 @@ function startLocalDraftToss() {
   switchView("toss");
 }
 
-function startLocalToss() {
+async function startLocalToss() {
   state.local.status = "toss";
   state.local.toss = { phase: "match", caller: 1, call: null, coin: null, winner: null, choice: null };
   resetCoinVisual();
+  let venue = null;
+  try {
+    const vr = await fetch("/api/venues");
+    if (vr.ok) {
+      const vd = await vr.json();
+      if (vd.venues && vd.venues.length) {
+        venue = vd.venues[Math.floor(Math.random() * vd.venues.length)];
+      }
+    }
+  } catch { /* fallback seamlessly */ }
+  state.local.venue = venue;
+  renderVenuePitch(venue);
   $("#toss-badge").textContent = "CENTER PITCH · MATCH TOSS";
   $("#toss-title").textContent = `${state.local.p1.name}, CALL THE COIN!`;
-  $("#toss-sub").textContent = "Both XIs are locked. Heads or Tails to decide who chooses Bat or Bowl first!";
+  $("#toss-sub").textContent = "Both XIs are locked. Check the pitch report and call Heads or Tails!";
   $("#toss-call-btns").classList.remove("hidden");
   switchView("toss");
 }
@@ -1130,6 +1159,7 @@ function renderOnlineToss(room, fallbackPhase = "match") {
   $("#toss-badge").textContent = isDraftToss
     ? "PRE-DRAFT TOSS · WHO SPINS FIRST?"
     : "CENTER PITCH · MATCH TOSS";
+  renderVenuePitch(isDraftToss ? null : (t.venue || room.venue || null));
 
   if (!t.winner) {
     $("#toss-title").textContent = myTurnToCall ? "CALL THE COIN!" : `${callerName} IS CALLING...`;
@@ -1282,6 +1312,7 @@ async function runLocalH2H(batFirst = null, tossText = null) {
         overs: 20,
         bat_first: batFirst,
         toss_text: tossText,
+        venue_id: r.venue ? r.venue.id : null,
       }),
     });
     const match = await res.json();
@@ -1306,6 +1337,15 @@ function startMatchPlayback(match) {
   clearSimTimers();
   state.simMatch = match;
   state.simInningNum = 1;
+  const vEl = $("#sim-venue-line");
+  if (vEl) {
+    if (match.venue) {
+      vEl.textContent = `🏟️ ${match.venue.name} · ${match.venue.tag}`;
+      vEl.classList.remove("hidden");
+    } else {
+      vEl.classList.add("hidden");
+    }
+  }
   switchView("sim");
   playInning(match.innings1, 1);
 }
@@ -1562,7 +1602,7 @@ function finishSimImmediately() {
 
 /* ---------- Final Result & Scorecards ---------- */
 function showResult(m) {
-  $("#res-toss").textContent = m.toss_text;
+  $("#res-toss").textContent = m.venue ? `${m.venue.name} (${m.venue.tag}) · ${m.toss_text}` : m.toss_text;
   $("#res-winner").textContent = m.winner_slot === 0 ? "MATCH TIED!" : `${m.winner_name} WINS!`;
   $("#res-ticker").textContent = m.result_text;
 
